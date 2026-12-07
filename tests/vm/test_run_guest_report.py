@@ -86,6 +86,25 @@ class GuestReportTests(unittest.TestCase):
             for error in errors
         ))
 
+    def test_result_gate_reads_utf8_logs_in_an_ascii_locale(self):
+        gate = self.root / "tests/vm/test_result_gate.py"
+        gate.parent.mkdir(parents=True)
+        shutil.copyfile(ROOT / "tests/vm/test_result_gate.py", gate)
+        shutil.copyfile(MODULE.with_name("guest_results.py"), self.runner.with_name("guest_results.py"))
+        for suffix in ("", "-iommu"):
+            stem = f"vm-adapter{suffix}"
+            saved = ROOT / "reports" / f"{stem}-serial.log"
+            serial = self.report.parent / saved.name
+            serial.write_bytes(saved.read_bytes() + "\ndiagnostic: \ufffd\n".encode("utf-8"))
+            report_name = f"{stem}-validation.json"
+            shutil.copyfile(ROOT / "reports" / report_name, self.report.parent / report_name)
+
+        result = subprocess.run(
+            [sys.executable, gate, "-q"], capture_output=True,
+            env={**os.environ, "LC_ALL": "C", "PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0"},
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
