@@ -62,6 +62,21 @@ class GuestReportTests(unittest.TestCase):
         errors = self.run_fixture(no_qemu)
         self.assertTrue(any(error.startswith("cannot launch EDU guest:") for error in errors))
 
+    def test_non_utf8_diagnostics_replace_the_previous_report(self):
+        run = subprocess.run
+
+        def noisy_guest(_args, **kwargs):
+            return run(
+                [sys.executable, "-c",
+                 r"import os; os.write(1, b'guest:\xff\n'); os.write(2, b'qemu:\xfe\n')"],
+                **kwargs,
+            )
+
+        self.run_fixture(noisy_guest)
+        serial = self.report.with_name("vm-adapter-serial.log").read_text(encoding="utf-8")
+        self.assertIn("guest:\ufffd", serial)
+        self.assertIn("qemu:\ufffd", serial)
+
     def test_missing_build_artifact_writes_a_failed_report(self):
         (self.root / "target/vm/vmlinuz").unlink()
         outcome = subprocess.CompletedProcess([], 1, "", "synthetic missing kernel")
