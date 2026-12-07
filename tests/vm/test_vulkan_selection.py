@@ -43,10 +43,16 @@ class VulkanSelectionTests(unittest.TestCase):
             self.assertEqual(run.returncode, 0, output)
             self.assertIn(f"CREATE_DEVICE {expected}\n", output)
         self.assertNotIn("UNSUPPORTED_QUERY", output)
+        self.assertNotIn("INELIGIBLE_IDENTITY_QUERY", output)
 
     def test_exact_render_and_primary_nodes(self):
         self.check_selection(["other-render", "render"], "render")
         self.check_selection(["primary"], "primary", minor=0)
+
+    def test_older_vulkan_handle_for_same_drm_node(self):
+        for older in ("render-1.0", "render-1.3"):
+            with self.subTest(older=older):
+                self.check_selection([older, "render"], "render")
 
     def test_target_after_eighth_device(self):
         self.check_selection(["unknown"] * 8 + ["render"], "render")

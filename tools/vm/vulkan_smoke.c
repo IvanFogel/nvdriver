@@ -793,7 +793,7 @@ int main(int argc, char **argv) {
     VkPhysicalDeviceProperties props;
     for (uint32_t i = 0; i < dev_count; i++) {
         fn_vkGetPhysicalDeviceProperties(pds[i], &props);
-        if (props.vendorID != 0x10de) continue;
+        if (props.vendorID != 0x10de || props.apiVersion < VK_API_VERSION_1_4) continue;
 
         bool has_drm = false, has_pci = false;
         VkResult r = identity_extensions(fn_vkEnumerateDeviceExtensionProperties, pds[i],
@@ -832,7 +832,7 @@ int main(int argc, char **argv) {
     bool matched_by_pci = !pd && pci_match && pci_matches == 1;
     if (matched_by_pci) pd = pci_match;
     if (!pd) {
-        fprintf(stderr, "No unique Vulkan physical device matched DRM node %lld:%lld\n",
+        fprintf(stderr, "No unique NVIDIA Vulkan 1.4+ physical device matched DRM node %lld:%lld\n",
                 (long long)drm_target.dev_major, (long long)drm_target.dev_minor);
         return 1;
     }
@@ -841,11 +841,6 @@ int main(int argc, char **argv) {
            props.deviceName, props.vendorID, props.deviceID,
            (props.apiVersion >> 22) & 0x7f, (props.apiVersion >> 12) & 0x3ff, props.apiVersion & 0xfff,
            matched_by_pci ? "pci" : "drm");
-    if (props.vendorID != 0x10de || props.apiVersion < VK_API_VERSION_1_4) {
-        fprintf(stderr, "Expected NVIDIA Vulkan 1.4+ device, got vendor=0x%04x api=0x%x\n",
-                props.vendorID, props.apiVersion);
-        return 1;
-    }
 
     uint32_t qf_count = 0;
     fn_vkGetPhysicalDeviceQueueFamilyProperties(pd, &qf_count, NULL);

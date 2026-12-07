@@ -7,23 +7,25 @@
 
 struct VkPhysicalDevice_T {
     const char *name;
-    uint32_t vendor;
+    uint32_t vendor, api_version;
     bool drm_extension;
     int primary_minor, render_minor, pci_bus;
 };
 
 static const struct VkPhysicalDevice_T fixtures[] = {
     /* A negative minor or bus number means that identifier is unavailable. */
-    {"unknown",      0x10de, false, -1,  -1,   -1},
-    {"no-nodes",     0x10de, true,  -1,  -1,   -1},
-    {"other-render", 0x10de, true,  -1,  129,  -1},
-    {"render",       0x10de, true,  -1,  128,  -1},
-    {"primary",      0x10de, true,   0,  -1,   -1},
-    {"pci",          0x10de, false, -1,  -1, 0x5a},
-    {"pci-no-nodes", 0x10de, true,  -1,  -1, 0x5a},
-    {"other-pci",    0x10de, false, -1,  -1, 0x5b},
-    {"conflict",     0x10de, true,  -1,  129, 0x5a},
-    {"non-nvidia",   0x1002, true,  -1,  128,  -1},
+    {"unknown",      0x10de, VK_API_VERSION_1_4, false, -1,  -1,   -1},
+    {"no-nodes",     0x10de, VK_API_VERSION_1_4, true,  -1,  -1,   -1},
+    {"other-render", 0x10de, VK_API_VERSION_1_4, true,  -1,  129,  -1},
+    {"render",       0x10de, VK_API_VERSION_1_4, true,  -1,  128,  -1},
+    {"render-1.0",   0x10de, 1u << 22,           true,  -1,  128,  -1},
+    {"render-1.3",   0x10de, VK_API_VERSION_1_3, true,  -1,  128,  -1},
+    {"primary",      0x10de, VK_API_VERSION_1_4, true,   0,  -1,   -1},
+    {"pci",          0x10de, VK_API_VERSION_1_4, false, -1,  -1, 0x5a},
+    {"pci-no-nodes", 0x10de, VK_API_VERSION_1_4, true,  -1,  -1, 0x5a},
+    {"other-pci",    0x10de, VK_API_VERSION_1_4, false, -1,  -1, 0x5b},
+    {"conflict",     0x10de, VK_API_VERSION_1_4, true,  -1,  129, 0x5a},
+    {"non-nvidia",   0x1002, VK_API_VERSION_1_4, true,  -1,  128,  -1},
 };
 static struct VkPhysicalDevice_T *devices;
 static uint32_t device_count;
@@ -103,6 +105,7 @@ struct mock_pci { uint32_t type; void *next; uint32_t domain, bus, device, funct
 static VkResult enumerate_extensions(VkPhysicalDevice pd, const char *layer, uint32_t *count,
                                      struct VkExtensionProperties *out) {
     if (layer) abort();
+    if (pd->api_version < VK_API_VERSION_1_4) puts("INELIGIBLE_IDENTITY_QUERY");
     const char *names[3] = {"VK_KHR_swapchain"};
     uint32_t total = 1;
     if (pd->drm_extension) names[total++] = "VK_EXT_physical_device_drm";
@@ -117,11 +120,12 @@ static VkResult enumerate_extensions(VkPhysicalDevice pd, const char *layer, uin
 }
 
 static void properties(VkPhysicalDevice pd, VkPhysicalDeviceProperties *out) {
-    *out = (VkPhysicalDeviceProperties){.apiVersion = VK_API_VERSION_1_4, .vendorID = pd->vendor};
+    *out = (VkPhysicalDeviceProperties){.apiVersion = pd->api_version, .vendorID = pd->vendor};
     strcpy(out->deviceName, pd->name);
 }
 
 static void properties2(VkPhysicalDevice pd, VkPhysicalDeviceProperties2 *out) {
+    if (pd->api_version < VK_API_VERSION_1_4) puts("INELIGIBLE_IDENTITY_QUERY");
     properties(pd, &out->properties);
     struct chain { uint32_t type; void *next; };
     for (struct chain *p = out->pNext; p; p = p->next) {
