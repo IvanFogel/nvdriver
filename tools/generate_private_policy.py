@@ -64,8 +64,11 @@ def main(argv=None) -> None:
 
     target = ROOT / 'src/nvidia/src/controls/policy_data.rs'
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text('\n'.join(out) + '\n', encoding='utf-8')
-    subprocess.run([find_rustfmt(), '--edition', '2024', str(target)], check=True)
+    formatted = subprocess.check_output(
+        [find_rustfmt(), '--edition', '2024', '--emit', 'stdout'],
+        input='\n'.join(out) + '\n', text=True, cwd=ROOT,
+    )
+    target.write_text(formatted, encoding='utf-8')
 
 
 if __name__ == '__main__':
