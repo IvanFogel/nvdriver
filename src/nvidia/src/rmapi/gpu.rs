@@ -11491,14 +11491,6 @@ impl<const N: usize, A: RmAlloc> Objects for Bound<'_, N, A> {
                 }
                 None => status::NOT_SUPPORTED,
             },
-            0x80_1713 => {
-                if params.len() < 2 {
-                    return status::INVALID_PARAM_STRUCT;
-                }
-                params[0] = 0x06;
-                params[1] = 0x20;
-                status::OK
-            }
             0x80_1109 => {
                 if params.len() < 20 {
                     return status::INVALID_PARAM_STRUCT;
