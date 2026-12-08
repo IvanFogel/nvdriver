@@ -89,19 +89,6 @@ class MediaSelectionTests(unittest.TestCase):
                 self.assertNotIn('ordinal:', r.stderr)
                 self.assertNotIn('context:', r.stderr)
 
-    def test_sdk_11_1_preset_version_is_accepted_by_both_queries(self):
-        lib = self.root / "full/libnvidia-encode.so.1"
-        stub = Path(__file__).with_name("media_preset_stub.c")
-        subprocess.run(["cc", "-shared", "-fPIC", "-Wall", "-Wextra", "-Werror", str(stub),
-                        "-ldl", "-o", str(lib)], check=True)
-        (lib.parent / "libnvcuvid.so.1").symlink_to(lib.name)
-        for flags in [("PRESET_TEST",), ("PRESET_TEST", "LEGACY_PRESET")]:
-            with self.subTest(flags=flags):
-                result = self.invoke(variant="full", flags=flags)
-                report = json.loads(result.stdout)["nvenc"]
-                self.assertEqual(report["preset_rc"], 0)
-                self.assertEqual(report["init_rc"], 8)  # stub stops at encoder initialization
-
     def test_legacy_ordinal_compatibility(self):
         for args in [(), ('--hevc',)]:
             r = self.invoke(*args, variant='missing_readback')
@@ -117,6 +104,19 @@ class MediaSelectionTests(unittest.TestCase):
                 self.assertNotIn('ordinal:', r.stderr)
                 self.assertNotIn('context:', r.stderr)
                 self.assertNotIn('requested:', r.stderr)
+
+    def test_sdk_11_1_preset_version_is_accepted_by_both_queries(self):
+        lib = self.root / "full/libnvidia-encode.so.1"
+        stub = Path(__file__).with_name("media_preset_stub.c")
+        subprocess.run(["cc", "-shared", "-fPIC", "-Wall", "-Wextra", "-Werror", str(stub),
+                        "-ldl", "-o", str(lib)], check=True)
+        (lib.parent / "libnvcuvid.so.1").symlink_to(lib.name)
+        for flags in [("PRESET_TEST",), ("PRESET_TEST", "LEGACY_PRESET")]:
+            with self.subTest(flags=flags):
+                result = self.invoke(variant="full", flags=flags)
+                report = json.loads(result.stdout)["nvenc"]
+                self.assertEqual(report["preset_rc"], 0)
+                self.assertEqual(report["init_rc"], 8)  # stub stops at encoder initialization
 
 if __name__ == '__main__':
     unittest.main()
