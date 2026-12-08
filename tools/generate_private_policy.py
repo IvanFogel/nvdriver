@@ -65,8 +65,8 @@ def main(argv=None) -> None:
     target = ROOT / 'src/nvidia/src/controls/policy_data.rs'
     target.parent.mkdir(parents=True, exist_ok=True)
     formatted = subprocess.check_output(
-        [find_rustfmt(), '--edition', '2024', '--emit', 'stdout'],
-        input='\n'.join(out) + '\n', text=True, cwd=ROOT,
+        [find_rustfmt(), '--edition', '2024', '--emit', 'stdout', '--config-path', str(ROOT / 'rustfmt.toml')],
+        input='\n'.join(out) + '\n', text=True,
     )
     target.write_text(formatted, encoding='utf-8')
 

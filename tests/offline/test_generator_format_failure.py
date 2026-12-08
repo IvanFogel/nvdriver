@@ -1,8 +1,11 @@
 """An unavailable or failing formatter must preserve the previous generated artifacts."""
 import importlib.util
 import json
+import os
 from pathlib import Path
+import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -35,6 +38,23 @@ def traces():
 
 
 class FormatFailure(unittest.TestCase):
+    def test_relative_formatter_resolves_from_the_invocation_directory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repository"
+            script = root / "tools/generate_abi.py"
+            target = root / "src/common/abi/src/lib.rs"
+            script.parent.mkdir(parents=True)
+            target.parent.mkdir(parents=True)
+            shutil.copyfile(ROOT / "tools/generate_abi.py", script)
+            shutil.copyfile(ROOT / "rustfmt.toml", root / "rustfmt.toml")
+            formatter = Path(tmp) / "format"
+            formatter.write_text("#!/bin/sh\ncat\n")
+            formatter.chmod(0o755)
+            result = subprocess.run([sys.executable, str(script)], cwd=tmp, capture_output=True,
+                                    env={**os.environ, "RUSTFMT": "./format"})
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("pub struct PciInfo", target.read_text())
+
     def test_existing_source_and_provenance_survive_formatter_failure(self):
         for name, target, report, data in (
             ("abi", "src/common/abi/src/lib.rs", None, None),
