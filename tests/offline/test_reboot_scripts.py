@@ -100,9 +100,14 @@ class RebootScriptOfflineTests(unittest.TestCase):
                                 break
                             if "Ctrl-C to abort" in line:
                                 break
-                        while time.monotonic() < deadline and not sleep_started.exists():
+                        while time.monotonic() < deadline:
+                            pid_line = sleep_started.read_text() if sleep_started.exists() else ""
+                            if pid_line.endswith("\n") and pid_line[:-1].isdecimal():
+                                sleep_pid = int(pid_line)
+                                break
                             time.sleep(0.01)
-                        self.assertTrue(sleep_started.exists())
+                        else:
+                            self.fail("countdown timer did not publish its PID")
                         send_signal(proc.pid, signal.SIGINT)
                         rc = proc.wait(timeout=2.0)
                     finally:
@@ -114,7 +119,7 @@ class RebootScriptOfflineTests(unittest.TestCase):
                 self.assertNotIn("s", fake_trigger.read_text())
                 self.assertNotIn("b", fake_trigger.read_text())
                 with self.assertRaises(ProcessLookupError):
-                    os.kill(int(sleep_started.read_text()), 0)
+                    os.kill(sleep_pid, 0)
 
             sleep_stub.unlink()
             # Also verify SIGINT while kernel.sysrq is temporarily set to 1 (during capture)
