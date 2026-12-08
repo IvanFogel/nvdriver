@@ -6012,8 +6012,11 @@ static long nv_rs_modeset_query_dpy_dynamic_data(struct nv_rs_modeset_file *f,
 
 			if (nlen == 0)
 				strscpy((char *)reply, "NVDRIVER DP", 128);
-			reply[0x086u] = edid_buf[22]; /* heightInCM */
-			reply[0x087u] = edid_buf[21]; /* widthInCM */
+			/* E-EDID 1.4 Table 3.12 requires both values for a physical size. */
+			if (edid_buf[21] && edid_buf[22]) {
+				reply[0x086u] = edid_buf[22]; /* heightInCM */
+				reply[0x087u] = edid_buf[21]; /* widthInCM */
+			}
 			memcpy(reply + 0x0ceu, &bsz, sizeof(bsz));
 			reply[0x0d0u] = 1u; /* edid.valid */
 			memcpy(reply + 0x0d1u, edid_buf, edid_len);
