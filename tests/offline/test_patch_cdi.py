@@ -35,20 +35,30 @@ devices:
 class CdiPatchTests(unittest.TestCase):
     def test_json_file_stays_json_and_second_run_is_a_no_op(self):
         document = yaml.safe_load(DEVICE_FIRST)
-        document["annotations"] = {"test.example/label": "on"}
+        document["annotations"] = {"test.example/label": "on", "test.example/unicode": "é\u0080"}
         document["devices"][0]["containerEdits"]["deviceNodes"][0]["major"] = 195
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "nvidia.json"
-            path.write_text(json.dumps(document), encoding="utf-8")
-            for attempt in range(2):
+            def invoke():
                 result = subprocess.run([sys.executable, HELPER, path], capture_output=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 content = path.read_bytes()
                 self.assertEqual(json.loads(content), {**document, "containerEdits": {"mounts": [CHAR_MOUNT]}})
-                if attempt == 0:
-                    first = content, path.stat().st_ino
-                else:
-                    self.assertEqual((content, path.stat().st_ino), first)
+                return content, path.stat().st_ino
+
+            for ensure_ascii in (True, False):
+                with self.subTest(ensure_ascii=ensure_ascii):
+                    path.write_text(json.dumps(document, ensure_ascii=ensure_ascii), encoding="utf-8")
+                    self.assertEqual(invoke(), invoke())
+
+    def test_duplicate_json_keys_leave_the_spec_in_place(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "nvidia.json"
+            original = '{"cdiVersion":"0.6.0","kind":"nvidia.com/gpu","devices":[],"devices":[]}'
+            path.write_text(original, encoding="utf-8")
+            with self.assertRaises(ValueError):
+                cdi.patch_file(path)
+            self.assertEqual(path.read_text(encoding="utf-8"), original)
 
     def test_adds_root_mount_when_device_edits_precede_it(self):
         document = DEVICE_FIRST + """\

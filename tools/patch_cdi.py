@@ -63,9 +63,18 @@ def is_sequence(node):
     return isinstance(node, SequenceNode) and node.tag == SEQ_TAG
 
 
+def json_object(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("duplicate key in JSON CDI spec")
+    return fields
+
+
 def add_char_mount(contents, *, json_format=False):
     if json_format:
-        document = json.loads(contents)
+        document = json.loads(contents, object_pairs_hook=json_object)
+        # JSON permits literal characters that YAML only accepts as escapes.
+        contents = json.dumps(document, ensure_ascii=True)
     # Work on YAML nodes to avoid changing unrelated scalar types during a
     # YAML 1.1 load/dump round trip (for example an annotation named "on").
     spec = yaml.compose(contents, Loader=yaml.SafeLoader)
@@ -103,7 +112,7 @@ def add_char_mount(contents, *, json_format=False):
 
     if json_format:
         document.setdefault("containerEdits", {}).setdefault("mounts", []).append(CHAR_MOUNT)
-        return json.dumps(document, indent=2, ensure_ascii=False) + "\n"
+        return json.dumps(document, indent=2) + "\n"
 
     mount = yaml.compose(yaml.safe_dump(CHAR_MOUNT, sort_keys=False), Loader=yaml.SafeLoader)
     updated = SequenceNode(SEQ_TAG, [*mounts.value, mount], flow_style=mounts.flow_style)
