@@ -60,9 +60,11 @@ for tok in \$(cat /proc/cmdline); do
     esac
 done
 
-if [ -z "\$STAGE" ]; then
-    exit 0
-fi
+case "\$STAGE" in
+    "") exit 0 ;;
+    stage1|stage2) ;;
+    *) echo "nvidia-rs-boot: unknown stage '\$STAGE'" >&2; exit 1 ;;
+esac
 
 KVER="\$(uname -r)"
 MOD_DIR="/lib/modules/\${KVER}/updates/nvidia-rs"
@@ -145,15 +147,12 @@ if [ "\$STAGE" = "stage1" ]; then
         chmod 0666 /dev/nvidia-modeset
     fi
     insmod "\${STOCK_DIR}/nvidia-drm.ko" modeset=1
-elif [ "\$STAGE" = "stage2" ]; then
+else
     insmod "\${MOD_DIR}/nvidia_rs_modeset.ko"
     if [ -e /dev/nvidia-rs-modeset ] && [ ! -e /dev/nvidia-modeset ]; then
         ln -sf nvidia-rs-modeset /dev/nvidia-modeset
     fi
     insmod "\${MOD_DIR}/nvidia_rs_drm.ko" modeset=1 compat_drm_name=1
-else
-    echo "nvidia-rs-boot: unknown stage '\$STAGE'" >&2
-    exit 1
 fi
 
 udevadm trigger --subsystem-match=drm --action=add || true
