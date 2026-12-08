@@ -11327,11 +11327,22 @@ impl<const N: usize, A: RmAlloc> Objects for Bound<'_, N, A> {
             CMD_GPU_SHORT_NAME_STRING => {
                 gpu_short_name_string_for_gpu(gpu, &gsp_short_name, params)
             }
-            // 0x801307 `_nv022176rm` [A] -> `_nv043913rm` [D]: GV100 FB caps bytes.
-            CMD_FB_CAPS_V2 => {
-                params[0] = 0x0b;
-                params[1] = 0x01;
-                params[2] = if gpu.props.is_virtual { 0x02 } else { 0x12 };
+            // Both device framebuffer controls return the same table. V1 uses a nested
+            // buffer and V2 carries it inline (_nv022177rm and _nv022176rm on 580).
+            ctrl_ext3::CMD_DEV_FB_1301 | CMD_FB_CAPS_V2 => {
+                let caps = [0x0b, 0x01, if gpu.props.is_virtual { 0x02 } else { 0x12 }];
+                let output = if method.id == CMD_FB_CAPS_V2 {
+                    params
+                } else {
+                    if get(params, 0) != caps.len() as u32
+                        || quad(params, 8) == 0
+                        || self.nested.len() < caps.len()
+                    {
+                        return status::INVALID_ARGUMENT;
+                    }
+                    &mut *self.nested
+                };
+                output[..caps.len()].copy_from_slice(&caps);
                 status::OK
             }
             // 0x801308 `_nv022261rm` [A]: stores ZBC reference mode (< 4) at Device+0x1dc.

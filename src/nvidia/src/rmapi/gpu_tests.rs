@@ -135,6 +135,57 @@ fn device_block(client: u32) -> [u8; 56] {
 }
 
 #[test]
+fn legacy_device_framebuffer_caps_match_the_inline_control() {
+    use super::{channel::NoEngine, ctrl_ext3, memory::NoOs};
+
+    let mut node = Box::new(Node::new());
+    node.gpus.add(v100(0)).unwrap();
+    node.gpu_open(0).unwrap();
+    let who = caller(0, false, 1);
+    let owner = root(&mut node, &who);
+    let (rc, device) = alloc(&mut node, &who, owner, CLASS_DEVICE, &device_block(owner));
+    assert_eq!(rc, 0);
+    let call = Call {
+        caller: who,
+        escape: escape::RM_CONTROL,
+        control_node: true,
+    };
+    let mut control = |cmd: u32, params: &mut [u8], nested: &mut [u8]| {
+        let mut top = [0; 32];
+        top[0..4].copy_from_slice(&owner.to_le_bytes());
+        top[4..8].copy_from_slice(&device.to_le_bytes());
+        top[8..12].copy_from_slice(&cmd.to_le_bytes());
+        top[16..24].copy_from_slice(&0x1000u64.to_le_bytes());
+        top[24..28].copy_from_slice(&(params.len() as u32).to_le_bytes());
+        assert_eq!(
+            node.execute_full(
+                &mut NoOs,
+                &mut NoEngine,
+                &call,
+                &mut top,
+                params,
+                nested,
+                &mut UserWrites::default()
+            ),
+            0
+        );
+        word(&top, 28)
+    };
+    let mut inline = [0; 3];
+    assert_eq!(control(CMD_FB_CAPS_V2, &mut inline, &mut []), 0);
+    assert_eq!(inline, [0x0b, 0x01, 0x12]);
+    let mut params = [0; 16];
+    params[..4].copy_from_slice(&3u32.to_le_bytes());
+    params[8..].copy_from_slice(&0x2000u64.to_le_bytes());
+    let mut table = [0xa5; 3];
+    assert_eq!(
+        control(ctrl_ext3::CMD_DEV_FB_1301, &mut params, &mut table),
+        0
+    );
+    assert_eq!(table, inline);
+}
+
+#[test]
 fn device_node_open_attaches_and_last_close_frees_devices() {
     let mut node = Box::new(Node::new());
     node.gpus.add(v100(0)).unwrap();
