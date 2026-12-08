@@ -648,8 +648,7 @@ fn cta_vic_timing(vic: u8, w_mm: u32, h_mm: u32) -> Option<NvkmsModeTiming> {
     })
 }
 
-/// Computes a 64-bit FNV-1a fingerprint across all selectable timing fields so distinct
-/// modes (e.g. 1920x1080@60Hz vs 1920x1080@62Hz) are never merged while exact duplicates are.
+/// Fingerprint the raster and the reported rate used by NVKMS vertical range validation.
 fn mode_timing_hash(m: &NvkmsModeTiming) -> u64 {
     let fields = [
         m.pixel_clock_khz,
@@ -675,7 +674,8 @@ fn mode_timing_hash(m: &NvkmsModeTiming) -> u64 {
         }
         i += 1;
     }
-    h
+    // A fixed raster can have distinct reported rates after pixel-clock rounding.
+    h ^ u64::from(m.refresh_mhz)
 }
 
 const MODE_BATCH: usize = 48;
@@ -1795,8 +1795,7 @@ mod tests {
         assert_eq!(offered, 1);
     }
 
-    #[test]
-    fn repeated_standard_timings_after_many_detailed_modes_enumerate_once() {
+    fn many_detailed_timings_edid() -> [u8; 9 * 128] {
         let mut edid = [0u8; 9 * 128];
         let (base, extensions) = edid.split_at_mut(128);
         base.copy_from_slice(&virtual_edid());
@@ -1828,7 +1827,48 @@ mod tests {
         for block in edid.as_chunks_mut::<128>().0 {
             update_block_checksum(block);
         }
+        edid
+    }
 
+    #[test]
+    fn short_and_detailed_timings_with_different_reported_rates_both_enumerate() {
+        // VIC 4 reports the table rate; the DTD derives its rate from the same
+        // 74.180 MHz clock and 1650 x 750 totals. Mode validation uses that rate.
+        let dtd = [
+            0xfa, 0x1c, 0x00, 0x72, 0x51, 0xd0, 0x1e, 0x20, 0x6e, 0x28, 0x55, 0x00, 0, 0, 0, 0, 0,
+            0x1e,
+        ];
+        let mut cta = [0u8; 128];
+        cta[..6].copy_from_slice(&[2, 3, 6, 0, 0x41, 4]);
+        cta[6..24].copy_from_slice(&dtd);
+        cta[24..42].copy_from_slice(&dtd);
+        update_block_checksum(&mut cta);
+
+        let prefix = many_detailed_timings_edid();
+        for (prefix_blocks, first) in [(9, 50), (1, 1)] {
+            let mut edid = prefix[..prefix_blocks * 128].to_vec();
+            let base = &mut edid.as_chunks_mut::<128>().0[0];
+            base[126] = prefix_blocks as u8;
+            update_block_checksum(base);
+            edid.extend_from_slice(&cta);
+
+            let mut mode = NvkmsModeTiming::default();
+            for (index, rate) in [(first, 59_940), (first + 1, 59_943)] {
+                assert_eq!(validate_mode_index_from_edid(&edid, index, &mut mode), 0);
+                assert_eq!((mode.pixel_clock_khz, mode.refresh_mhz), (74_180, rate));
+            }
+            // The identical second DTD contributes no extra index.
+            assert_eq!(
+                validate_mode_index_from_edid(&edid, first + 2, &mut mode),
+                0
+            );
+            assert_eq!(mode.pixel_clock_khz, 40_000);
+        }
+    }
+
+    #[test]
+    fn repeated_standard_timings_after_many_detailed_modes_enumerate_once() {
+        let edid = many_detailed_timings_edid();
         // The base DTD, VIC and 48 CTA DTDs precede the additional timings.
         // The last established VGA timing must remain reachable after both duplicates.
         let mut mode = NvkmsModeTiming::default();
