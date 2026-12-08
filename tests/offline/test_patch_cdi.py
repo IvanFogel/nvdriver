@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise the installed CDI helper with temporary specs."""
 import importlib.util
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -32,6 +33,23 @@ devices:
 
 
 class CdiPatchTests(unittest.TestCase):
+    def test_json_file_stays_json_and_second_run_is_a_no_op(self):
+        document = yaml.safe_load(DEVICE_FIRST)
+        document["annotations"] = {"test.example/label": "on"}
+        document["devices"][0]["containerEdits"]["deviceNodes"][0]["major"] = 195
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "nvidia.json"
+            path.write_text(json.dumps(document), encoding="utf-8")
+            for attempt in range(2):
+                result = subprocess.run([sys.executable, HELPER, path], capture_output=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                content = path.read_bytes()
+                self.assertEqual(json.loads(content), {**document, "containerEdits": {"mounts": [CHAR_MOUNT]}})
+                if attempt == 0:
+                    first = content, path.stat().st_ino
+                else:
+                    self.assertEqual((content, path.stat().st_ino), first)
+
     def test_adds_root_mount_when_device_edits_precede_it(self):
         document = DEVICE_FIRST + """\
 containerEdits:
