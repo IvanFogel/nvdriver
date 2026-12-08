@@ -21,6 +21,10 @@ fi
 trap 'exit 1' HUP INT TERM
 exec 9>>"$OUT/.build.lock"
 lock_wait=${NV_RS_INITRAMFS_LOCK_WAIT:-600}
+if ! [ "$lock_wait" -ge 0 ] 2>/dev/null; then
+    echo "error: NV_RS_INITRAMFS_LOCK_WAIT must be a nonnegative integer: $lock_wait" >&2
+    exit 1
+fi
 lock_waited=0
 while :; do
     if flock -n 9; then
