@@ -166,7 +166,8 @@ const fn dmt(
         height_mm: 0,
         refresh_mhz: compute_refresh_mhz(pixel_clock_khz * fields, htotal, vtotal),
         preferred: 0,
-        pad: [0; 3],
+        source: MODE_SOURCE_EDID,
+        pad: [0; 2],
     }
 }
 
