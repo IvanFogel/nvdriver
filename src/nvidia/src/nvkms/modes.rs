@@ -301,7 +301,8 @@ fn synthesize_standard_timing(
     let (pclk_khz, hsync_start, hsync_end, htotal, vsync_start, vsync_end, vtotal, flags) =
         match (hdisplay, vdisplay, refresh_hz) {
             (640, 400, 85) => (31_500, 672, 736, 832, 401, 404, 445, NP),
-            (640, 480, 60) => (25_175, 656, 752, 800, 490, 492, 525, NN),
+            // NVKMS's DMT lookup differs from its established VGA timing.
+            (640, 480, 60) => (25_180, 648, 744, 800, 482, 484, 525, NN),
             (640, 480, 72) => (31_500, 664, 704, 832, 489, 492, 520, NN),
             (640, 480, 75) => (31_500, 656, 720, 840, 481, 484, 500, NN),
             (640, 480, 85) => (36_000, 696, 752, 832, 481, 484, 509, NN),
@@ -1109,6 +1110,40 @@ mod tests {
             assert_eq!(validate_mode_index_from_edid(&edid, 0, &mut mode), 0);
             assert_eq!((mode.hdisplay, mode.vdisplay), (1280, height));
         }
+    }
+
+    #[test]
+    fn standard_and_established_vga_keep_their_distinct_rasters() {
+        let mut edid = [0u8; 128];
+        edid[..8].copy_from_slice(&[0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00]);
+        edid[18..20].copy_from_slice(&[1, 4]);
+        edid[35] = 0x20; // Established 640x480 at 60 Hz
+        edid[38..54].fill(0x01);
+        edid[38..40].copy_from_slice(&[0x31, 0x40]); // Standard 640x480 at 60 Hz
+        edid[127] = edid[..127].iter().fold(0u8, |sum, &b| sum.wrapping_sub(b));
+
+        let mut mode = NvkmsModeTiming::default();
+        for (index, clock, hstart, hend, vstart, vend, refresh) in [
+            (0, 25_180, 648, 744, 482, 484, 59_952),
+            (1, 25_175, 656, 752, 490, 492, 59_940),
+        ] {
+            assert_eq!(validate_mode_index_from_edid(&edid, index, &mut mode), 0);
+            assert_eq!((mode.hdisplay, mode.vdisplay), (640, 480));
+            assert_eq!((mode.htotal, mode.vtotal), (800, 525));
+            assert_eq!(mode.flags, MODE_FLAG_NHSYNC | MODE_FLAG_NVSYNC);
+            assert_eq!(
+                (
+                    mode.pixel_clock_khz,
+                    mode.hsync_start,
+                    mode.hsync_end,
+                    mode.vsync_start,
+                    mode.vsync_end,
+                    mode.refresh_mhz
+                ),
+                (clock, hstart, hend, vstart, vend, refresh)
+            );
+        }
+        assert_eq!(validate_mode_index_from_edid(&edid, 2, &mut mode), 1);
     }
 
     #[test]
