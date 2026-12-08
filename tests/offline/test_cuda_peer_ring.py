@@ -19,7 +19,8 @@ class PeerRingTests(unittest.TestCase):
             subprocess.run([cc, "-O2", str(source), "-ldl", "-o", str(probe)], check=True)
             subprocess.run([cc, "-shared", "-fPIC", "-O2", str(stub), "-o", str(probe.parent / "libcuda.so.1")],
                            check=True)
-            for flag, code in ((None, 0), ("MISSING_RETURN_LINK", 217), ("QUERY_ERROR", 101), ("ENABLE_ERROR", 704)):
+            for flag, code in ((None, 0), ("MISSING_RETURN_LINK", 217), ("MISSING_FORWARD_LINK", 217),
+                               ("QUERY_ERROR", 101), ("ENABLE_ERROR", 704)):
                 with self.subTest(flag=flag):
                     env = {"LD_LIBRARY_PATH": directory}
                     if flag:
@@ -30,5 +31,10 @@ class PeerRingTests(unittest.TestCase):
                     self.assertEqual(report["passed"], code == 0)
                     self.assertEqual(result.returncode, int(code != 0))
                     self.assertEqual(result.stderr.count("ring kernel launched"), 16 if code == 0 else 0)
-                    if flag == "MISSING_RETURN_LINK":
-                        self.assertIn("GPU 1 to GPU 0", result.stderr)
+                    if code == 217:
+                        source = 1 if flag == "MISSING_RETURN_LINK" else 0
+                        peer = 1 - source
+                        self.assertEqual(report.get("unsupported_peer_access"), {"source_gpu": source, "peer_gpu": peer})
+                        self.assertIn(f"GPU {source} to GPU {peer}", result.stderr)
+                    else:
+                        self.assertNotIn("unsupported_peer_access", report)

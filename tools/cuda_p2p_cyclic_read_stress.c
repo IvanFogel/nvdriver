@@ -148,6 +148,7 @@ int main(void) {
         }
     }
 
+    int unsupported_source = -1, unsupported_peer = -1;
     int peer_enabled[MAX_GPUS];
     memset(peer_enabled, 0, sizeof(peer_enabled));
     for (int g = 0; g < ngpus && rc == 0; g++) {
@@ -155,6 +156,8 @@ int main(void) {
         int can = 0;
         rc = p_cuDeviceCanAccessPeer(&can, devs[g], devs[peer]);
         if (rc == 0 && !can) {
+            unsupported_source = g;
+            unsupported_peer = peer;
             fprintf(stderr, "Peer access is unsupported from GPU %d to GPU %d\n", g, peer);
             rc = CUDA_ERROR_PEER_ACCESS_UNSUPPORTED;
         }
@@ -247,7 +250,12 @@ int main(void) {
         if (g > 0) printf(",");
         printf("\"0x%016llx\"", (unsigned long long)per_gpu_digest[g]);
     }
-    printf("]}\n");
+    printf("]");
+    if (unsupported_source >= 0) {
+        printf(",\"unsupported_peer_access\":{\"source_gpu\":%d,\"peer_gpu\":%d}",
+               unsupported_source, unsupported_peer);
+    }
+    printf("}\n");
 
     free(h_buf);
     free(h_out);

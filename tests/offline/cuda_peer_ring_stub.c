@@ -25,7 +25,7 @@ int cuMemFree_v2(uint64_t dev) { free((void *)(uintptr_t)dev); return 0; }
 int cuMemcpyHtoD_v2(uint64_t dst, const void *src, size_t n) { memcpy((void *)(uintptr_t)dst, src, n); return 0; }
 int cuMemcpyDtoH_v2(void *dst, uint64_t src, size_t n) { memcpy(dst, (void *)(uintptr_t)src, n); return 0; }
 int cuDeviceCanAccessPeer(int *can, int dev, int peer) {
-    *can = dev != peer && (dev == 0 || getenv("MISSING_RETURN_LINK") == NULL);
+    *can = dev != peer && (dev == 0 ? !getenv("MISSING_FORWARD_LINK") : !getenv("MISSING_RETURN_LINK"));
     return getenv("QUERY_ERROR") ? 101 : 0;
 }
 int cuCtxEnablePeerAccess(void *peer, unsigned flags) {
