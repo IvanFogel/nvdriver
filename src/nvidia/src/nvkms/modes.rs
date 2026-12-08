@@ -678,75 +678,22 @@ fn mode_timing_hash(m: &NvkmsModeTiming) -> u64 {
     h
 }
 
-/// Cache fingerprints for the common case without growing the kernel stack with the EDID.
-struct ModeSelector {
-    target_index: u32,
-    count: u32,
-    seen_lo: [u32; 48],
-    seen_hi: [u32; 48],
-    seen_len: usize,
-    offered: usize,
-    overflow_buckets: u64,
-}
+const MODE_BATCH: usize = 48;
+// A base descriptor contains one DTD or up to six standard timings. Each
+// extension holds at most six detailed timings. visit() offers each one-byte
+// CTA VIC at most once across the EDID, even if several blocks advertise it.
+const BASE_OFFERS: usize = 4 * 6 + 8 + ESTABLISHED_DMT.len();
+const MAX_OFFERS: usize = BASE_OFFERS + 6 * u8::MAX as usize + 256;
 
-impl ModeSelector {
-    #[inline(always)]
-    fn new(target_index: u32) -> Self {
-        Self {
-            target_index,
-            count: 0,
-            // Initialize via `black_box(0)` so LLVM does not lower large stack array
-            // zeroing into a `memset` libcall (disallowed in kernel-open/nvidia/nv-rust.o_binary).
-            seen_lo: [core::hint::black_box(0u32); 48],
-            seen_hi: [core::hint::black_box(0u32); 48],
-            seen_len: 0,
-            offered: 0,
-            overflow_buckets: 0,
-        }
+fn batch_contains(keys: &[u64], clocks: &[u32], key: u64, clock: u32) -> bool {
+    // The original selector cached fingerprints for the first 48 modes and
+    // compared both the clock and the fingerprint for subsequent modes.
+    if clocks.is_empty() {
+        return keys.contains(&key);
     }
-
-    fn offer(
-        &mut self,
-        mode: NvkmsModeTiming,
-        out: &mut NvkmsModeTiming,
-        edid: &EdidTimings<'_>,
-    ) -> bool {
-        let ordinal = self.offered;
-        self.offered += 1;
-        let key = mode_timing_hash(&mode);
-        let lo = key as u32;
-        let hi = (key >> 32) as u32;
-        let mut i = 0;
-        while i < self.seen_len {
-            if self.seen_lo[i] == lo && self.seen_hi[i] == hi {
-                return false;
-            }
-            i += 1;
-        }
-        if self.seen_len < self.seen_lo.len() {
-            self.seen_lo[self.seen_len] = lo;
-            self.seen_hi[self.seen_len] = hi;
-            self.seen_len += 1;
-        } else {
-            // A clear bit rules out a previous overflow timing. On a hit, check
-            // the actual prefix so a bucket collision cannot hide a new mode.
-            let bit = 1u64 << (key >> 58);
-            if self.overflow_buckets & bit != 0
-                && edid.seen_before(ordinal, mode.pixel_clock_khz, key)
-            {
-                return false;
-            }
-            self.overflow_buckets |= bit;
-        }
-        let selected = self.count == self.target_index;
-        self.count += 1;
-        if selected {
-            *out = mode;
-            // Established EDID timings may reuse a built-in VESA timing template.
-            out.source = MODE_SOURCE_EDID;
-        }
-        selected
-    }
+    keys.iter()
+        .zip(clocks)
+        .any(|(&previous, &pixel_clock)| previous == key && pixel_clock == clock)
 }
 
 /// DisplayID Type I and Type VII share the 20-byte raster layout. Type I
@@ -878,14 +825,18 @@ pub fn validate_mode_index_from_edid(
     if mode_index >= BASE_MODE_SLOTS && mode_index >= timings.upper_bound() {
         return 1;
     }
-    let mut sel = ModeSelector::new(mode_index);
-    if timings.visit(|mode| sel.offer(mode, out, &timings)) {
-        return 0;
-    }
-    if sel.count == 0 {
+    // A target in the first batch can never require a second pass.
+    let count = if mode_index < MODE_BATCH as u32 {
+        timings.select::<MODE_BATCH, 0>(mode_index, out, &mut [], &mut [])
+    } else {
+        let mut duplicates = [core::hint::black_box(0u64); MAX_OFFERS.div_ceil(64)];
+        let mut clocks = [core::hint::black_box(0u32); MODE_BATCH];
+        timings.select::<MODE_BATCH, _>(mode_index, out, &mut duplicates, &mut clocks)
+    };
+    if count == 0 {
         return fallback(mode_index, out);
     }
-    1
+    i32::from(mode_index >= count)
 }
 
 // Four base DTDs, eight standard timings and the supported established timings.
@@ -910,38 +861,93 @@ impl EdidTimings<'_> {
     fn upper_bound(&self) -> u32 {
         // Each additional descriptor occupies a DTD slot and can supply six modes.
         let mut upper = BASE_MODE_SLOTS + 5 * self.additional_standard_descriptors().count() as u32;
+        let mut svd_bytes = 0;
         for blk in self.extensions {
             if blk[0] == 0x02 {
                 let start = u32::from(blk[2]).min(127);
                 if start >= 4 {
                     // Counting headers and invalid SVD bytes can only overestimate.
-                    upper += (start - 4) + (127 - start) / 18;
+                    svd_bytes += start - 4;
+                    upper += (127 - start) / 18;
                 }
             } else if blk[0] == 0x70 {
-                upper += u32::from(blk[2]) / 20;
+                upper += (u32::from(blk[2]) / 20).min(6);
             }
         }
-        upper
+        upper + svd_bytes.min(256)
     }
 
-    // Keep the overflow traversal out of the ordinary per-mode callback.
+    // Each pass consumes 48 distinct timings or finishes the lookup. Mark
+    // later occurrences of that batch by ordinal so subsequent passes can
+    // skip them. At the kernel entry (2,048 bytes, 15 extensions), at most
+    // BASE_OFFERS + 15 * 6 + 256 = 390 candidates need at most nine passes.
+    // This also bounds end-of-list lookups and candidates later rejected by KMS.
     #[inline(never)]
-    fn seen_before(&self, ordinal: usize, clock: u32, key: u64) -> bool {
-        let mut position = 0;
-        self.visit(|previous| {
-            if position == ordinal
-                || (previous.pixel_clock_khz == clock && mode_timing_hash(&previous) == key)
-            {
-                return true;
+    fn select<const BATCH: usize, const WORDS: usize>(
+        &self,
+        target: u32,
+        out: &mut NvkmsModeTiming,
+        duplicates: &mut [u64; WORDS],
+        clocks: &mut [u32],
+    ) -> u32 {
+        // Only the occupied prefix is read. An opaque fill avoids a kernel memset.
+        let mut keys = [core::hint::black_box(0u64); BATCH];
+        let mut count = 0;
+        let mut start = 0;
+        loop {
+            let mut used = 0;
+            let mut ordinal = 0;
+            let mut next = None;
+            if self.visit(|mode| {
+                let i = ordinal;
+                ordinal += 1;
+                let bit = 1u64 << (i % 64);
+                if i < start || (WORDS != 0 && duplicates[i / 64] & bit != 0) {
+                    return false;
+                }
+                let key = mode_timing_hash(&mode);
+                let previous_clocks = if WORDS == 0 || start == 0 {
+                    &[]
+                } else {
+                    &clocks[..used]
+                };
+                if batch_contains(&keys[..used], previous_clocks, key, mode.pixel_clock_khz) {
+                    if WORDS != 0 {
+                        duplicates[i / 64] |= bit;
+                    }
+                    return false;
+                }
+                if WORDS != 0 && used == BATCH {
+                    next.get_or_insert(i);
+                    return false;
+                }
+                keys[used] = key;
+                if WORDS != 0 && start != 0 {
+                    clocks[used] = mode.pixel_clock_khz;
+                }
+                used += 1;
+                count += 1;
+                if count - 1 == target {
+                    *out = mode;
+                    out.source = MODE_SOURCE_EDID;
+                    return true;
+                }
+                false
+            }) {
+                return count;
             }
-            position += 1;
-            false
-        });
-        position < ordinal
+            let Some(first_remaining) = next else {
+                return count;
+            };
+            start = first_remaining;
+        }
     }
 
-    // Visit decoded timings before duplicate suppression and stop at the first selection.
+    // Visit detailed and standard timings in source order. A repeated short
+    // video code always decodes to the same timing for this monitor.
     fn visit(&self, mut offer: impl FnMut(NvkmsModeTiming) -> bool) -> bool {
+        #[cfg(test)]
+        tests::TIMING_VISITS.set(tests::TIMING_VISITS.get() + 1);
         let edid = self.base;
         // E-EDID 1.4 Table 3.12: a single nonzero byte encodes an aspect ratio.
         let (w_mm, h_mm) = match (edid[21], edid[22]) {
@@ -962,6 +968,7 @@ impl EdidTimings<'_> {
         }
 
         // 2. CTA or DisplayID timings in extension order.
+        let mut seen_vics = [0u64; 4];
         for blk in self.extensions {
             let mut sum: u8 = 0;
             let mut b = 0;
@@ -991,8 +998,13 @@ impl EdidTimings<'_> {
                             let svd = blk[j];
                             // CTA-861-G: 1..=64 mask bit 7 (native flag); 129..=192 also mask bit 7.
                             let vic = if (svd & 0x7f) <= 64 { svd & 0x7f } else { svd };
-                            if let Some(m) = cta_vic_timing(vic, w_mm, h_mm) {
-                                if offer(m) {
+                            let word = &mut seen_vics[usize::from(vic / 64)];
+                            let bit = 1u64 << (vic % 64);
+                            if *word & bit == 0 {
+                                *word |= bit;
+                                if let Some(m) = cta_vic_timing(vic, w_mm, h_mm)
+                                    && offer(m)
+                                {
                                     return true;
                                 }
                             }
@@ -1092,6 +1104,11 @@ pub fn extract_edid_monitor_name(edid: &[u8], out_name: &mut [u8]) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    extern crate std;
+    std::thread_local! {
+        pub(super) static TIMING_VISITS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    }
 
     // Exercise the bytes returned by the standalone modeset module.
     fn virtual_edid() -> [u8; 128] {
@@ -1746,6 +1763,39 @@ mod tests {
     }
 
     #[test]
+    fn overflow_fingerprints_retain_the_pixel_clock_check() {
+        let keys = [7, 7];
+        let clocks = [40_000, 65_000];
+        assert!(batch_contains(&keys, &[], 7, 72_000));
+        assert!(batch_contains(&keys, &clocks, 7, 65_000));
+        assert!(!batch_contains(&keys, &clocks, 7, 72_000));
+    }
+
+    #[test]
+    fn repeated_vics_are_decoded_once_across_cta_blocks() {
+        let mut base = virtual_edid();
+        base[35..126].fill(0);
+        base[126] = 2;
+        update_block_checksum(&mut base);
+        let mut extensions = [[0u8; 128]; 2];
+        for (block, vic) in extensions.iter_mut().zip([16, 0x90]) {
+            block[..6].copy_from_slice(&[2, 3, 6, 0, 0x41, vic]);
+            update_block_checksum(block);
+        }
+        let edid = EdidTimings {
+            base: &base,
+            extensions: &extensions,
+        };
+        let mut offered = 0;
+        edid.visit(|mode| {
+            assert_eq!((mode.hdisplay, mode.vdisplay), (1920, 1080));
+            offered += 1;
+            false
+        });
+        assert_eq!(offered, 1);
+    }
+
+    #[test]
     fn repeated_standard_timings_after_many_detailed_modes_enumerate_once() {
         let mut edid = [0u8; 9 * 128];
         let (base, extensions) = edid.split_at_mut(128);
@@ -1789,7 +1839,13 @@ mod tests {
             (51, 65_000, 0),
             (52, 25_175, 0),
         ] {
+            TIMING_VISITS.set(0);
             assert_eq!(validate_mode_index_from_edid(&edid, index, &mut mode), 0);
+            assert!(
+                TIMING_VISITS.get() <= 2,
+                "index {index} took {} passes",
+                TIMING_VISITS.get()
+            );
             assert_eq!(
                 (mode.pixel_clock_khz, mode.preferred),
                 (clock, preferred),
@@ -1797,8 +1853,31 @@ mod tests {
             );
         }
         let last = mode;
+        TIMING_VISITS.set(0);
         assert_eq!(validate_mode_index_from_edid(&edid, 53, &mut mode), 1);
+        assert!(
+            TIMING_VISITS.get() <= 2,
+            "end-of-list took {} passes",
+            TIMING_VISITS.get()
+        );
         assert_eq!(mode, last);
+
+        // The same monitor crosses a third pass with a 24-entry batch.
+        let (blocks, _) = edid.as_chunks::<128>();
+        let timings = EdidTimings {
+            base: &blocks[0],
+            extensions: &blocks[1..],
+        };
+        let mut duplicates = [0; MAX_OFFERS.div_ceil(64)];
+        let mut clocks = [0; 24];
+        let mut third = NvkmsModeTiming::default();
+        TIMING_VISITS.set(0);
+        assert_eq!(
+            timings.select::<24, _>(52, &mut third, &mut duplicates, &mut clocks),
+            53
+        );
+        assert_eq!(third, last);
+        assert_eq!(TIMING_VISITS.get(), 3);
     }
 
     #[test]
