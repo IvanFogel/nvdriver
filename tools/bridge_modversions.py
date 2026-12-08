@@ -1,4 +1,6 @@
 """Read the parallel import-name and CRC sections emitted by Linux modpost."""
+from __future__ import annotations
+
 from pathlib import Path
 import re
 import struct
