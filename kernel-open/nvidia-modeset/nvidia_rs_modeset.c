@@ -6012,11 +6012,8 @@ static long nv_rs_modeset_query_dpy_dynamic_data(struct nv_rs_modeset_file *f,
 
 			if (nlen == 0)
 				strscpy((char *)reply, "NVDRIVER DP", 128);
-			/* E-EDID 1.4 Table 3.12 requires both values for a physical size. */
-			if (edid_buf[21] && edid_buf[22]) {
-				reply[0x086u] = edid_buf[22]; /* heightInCM */
-				reply[0x087u] = edid_buf[21]; /* widthInCM */
-			}
+			reply[0x086u] = edid_buf[22]; /* heightInCM */
+			reply[0x087u] = edid_buf[21]; /* widthInCM */
 			memcpy(reply + 0x0ceu, &bsz, sizeof(bsz));
 			reply[0x0d0u] = 1u; /* edid.valid */
 			memcpy(reply + 0x0d1u, edid_buf, edid_len);
@@ -6028,6 +6025,9 @@ static long nv_rs_modeset_query_dpy_dynamic_data(struct nv_rs_modeset_file *f,
 	}
 	memcpy(reply + 0x080u, &max_pclk_khz, sizeof(max_pclk_khz));
 	reply[0x084u] = connected;
+	/* E-EDID 1.4 Table 3.12 requires both values for a physical size. */
+	if (!reply[0x086u] || !reply[0x087u])
+		memset(reply + 0x086u, 0, 2);
 
 	rc = copy_to_user((u8 __user *)(uintptr_t)p->address + 0x818u, reply, 0x8910u) ? -EFAULT : 0;
 	kvfree(reply);
