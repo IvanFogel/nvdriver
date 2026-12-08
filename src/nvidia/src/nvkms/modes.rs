@@ -851,14 +851,19 @@ pub fn validate_mode_index_from_edid(
         return fallback(mode_index, out);
     }
     let ext_blocks = (edid[126] as usize).min((edid.len() / 128).saturating_sub(1));
-    // Four base DTDs, eight standard timings and the established DMT entries
-    // bound the base block. The five fallback modes also fit. On a zero- or
-    // one-extension EDID, reject impossible indices before enumerating modes.
-    // Count data-block headers and invalid SVDs conservatively; malformed
-    // checksums can only reduce the actual count.
+    // E-EDID 1.1 and later can use a base descriptor for six additional
+    // standard timings in place of one DTD (tag FAh, E-EDID section 3.10.3).
+    let additional = edid[54..126]
+        .as_chunks::<18>()
+        .0
+        .iter()
+        .filter(|d| edid[18] == 1 && edid[19] >= 1 && d[..5] == [0, 0, 0, 0xfa, 0]);
+    // A standard timing descriptor replaces one DTD with up to six modes.
+    // The fallback list also fits. Count CTA headers and invalid SVDs
+    // conservatively, and allow for detailed timings in a DisplayID extension.
     const MAX_BASE_MODES: u32 = 4 + 8 + ESTABLISHED_DMT.len() as u32;
     if mode_index >= MAX_BASE_MODES && ext_blocks <= 1 {
-        let mut upper = MAX_BASE_MODES;
+        let mut upper = MAX_BASE_MODES + 5 * additional.clone().count() as u32;
         if ext_blocks == 1 && edid[128] == 0x02 {
             let start = u32::from(edid[130]).min(127);
             if start >= 4 {
@@ -948,11 +953,15 @@ pub fn validate_mode_index_from_edid(
             ext += 1;
         }
 
-        // 3. Standard Timings (8 entries at bytes 38..54).
-        let mut st = 0usize;
-        while st < 8 {
-            let b0 = edid[38 + st * 2];
-            let b1 = edid[39 + st * 2];
+        // 3. Base Standard Timings followed by additional Standard Timing descriptors.
+        for pair in edid[38..54]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .chain(additional.flat_map(|d| d[5..17].as_chunks::<2>().0.iter()))
+        {
+            let b0 = pair[0];
+            let b1 = pair[1];
             if !(b0 == 0x01 && b1 == 0x01) && b0 != 0x00 {
                 let h = ((b0 as u32) + 31) * 8;
                 let v = match (b1 >> 6) & 0x3 {
@@ -970,7 +979,6 @@ pub fn validate_mode_index_from_edid(
                     }
                 }
             }
-            st += 1;
         }
 
         // 4. DMT-backed Established Timings I and II.
@@ -1621,6 +1629,46 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn additional_standard_timings_follow_the_base_entries() {
+        let mut edid = virtual_edid();
+        edid[35..37].copy_from_slice(&[0x2f, 0xdf]); // All twelve supported established timings.
+        for (index, pair) in edid[38..54].as_chunks_mut::<2>().0.iter_mut().enumerate() {
+            pair.copy_from_slice(&[0x81, 0xc0 + index as u8]); // 1280x720, 60..67 Hz
+        }
+        let descriptor = &mut edid[108..126];
+        descriptor[..5].copy_from_slice(&[0, 0, 0, 0xfa, 0]);
+        for (index, pair) in descriptor[5..17]
+            .as_chunks_mut::<2>()
+            .0
+            .iter_mut()
+            .enumerate()
+        {
+            pair.copy_from_slice(&[0x81, 0xc8 + index as u8]); // 68..73 Hz
+        }
+        descriptor[17] = 0x0a;
+        update_base_checksum(&mut edid);
+        let mut mode = NvkmsModeTiming::default();
+        for index in 1..=14 {
+            assert_eq!(validate_mode_index_from_edid(&edid, index, &mut mode), 0);
+            assert_eq!(
+                (mode.hdisplay, mode.vdisplay, mode.preferred),
+                (1280, 720, 0)
+            );
+            assert_eq!((mode.refresh_mhz + 500) / 1000, 59 + index);
+        }
+        // The final established timing lies beyond the base-only bound of 24.
+        assert_eq!(validate_mode_index_from_edid(&edid, 26, &mut mode), 0);
+        assert_eq!((mode.hdisplay, mode.vdisplay), (1280, 1024));
+        assert_eq!(validate_mode_index_from_edid(&edid, 27, &mut mode), 1);
+        // A duplicate and an unused pair neither add modes nor truncate later entries.
+        edid[113..117].copy_from_slice(&[0x81, 0xc0, 0x01, 0x01]);
+        update_base_checksum(&mut edid);
+        assert_eq!(validate_mode_index_from_edid(&edid, 9, &mut mode), 0);
+        assert_eq!((mode.refresh_mhz + 500) / 1000, 70);
+        assert_eq!(validate_mode_index_from_edid(&edid, 25, &mut mode), 1);
     }
 
     #[test]
