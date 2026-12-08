@@ -2695,6 +2695,8 @@ pub struct GpuFacts {
     pub fb_topology: Option<FbTopology>,
     /// GV100 GPC/TPC floorsweeping masks read at attach (`0x2080122a`, `0x2080122b`, `0x20803801`).
     pub gr_fs: Option<GrFloorsweeping>,
+    /// The loaded GV100 runtime has published the KernelGraphics static capability table.
+    pub gv100_gr_caps_loaded: bool,
     /// Pre-GSP framebuffer, L2 cache, and DRAM bus geometry read from BAR0 (`0x20801301`/`0x20801303`).
     pub fb_geo: Option<FbGeometry>,
     /// Hardware FBPA/L2 ECC enabled state from `0x9a050c` bit 0 (`NV_PFB_FBPA_ECC_CONTROL`).
@@ -2980,6 +2982,7 @@ impl GpuFacts {
             bars: None,
             fb_topology: None,
             gr_fs: None,
+            gv100_gr_caps_loaded: false,
             fb_geo: None,
             ecc_enabled: false,
             active_nvlink_mask: 0,
@@ -11322,7 +11325,7 @@ impl<const N: usize, A: RmAlloc> Objects for Bound<'_, N, A> {
                 else {
                     return status::INVALID_ARGUMENT;
                 };
-                if !self.engine.present(entry.gpu_id) {
+                if !gpu.gv100_gr_caps_loaded {
                     return status::INVALID_STATE;
                 }
                 table.copy_from_slice(&GV100_GR_CAPS);
@@ -11332,8 +11335,7 @@ impl<const N: usize, A: RmAlloc> Objects for Bound<'_, N, A> {
                 // Device V2 (_nv022236rm) skips the copy if a prior subdevice supplied the table.
                 // Subdevice V2 (_nv058160rm) requires static info even in that case.
                 let populated = params[0x28] != 0;
-                if (method.id == CMD_GR_CAPS_V2 || !populated) && !self.engine.present(entry.gpu_id)
-                {
+                if (method.id == CMD_GR_CAPS_V2 || !populated) && !gpu.gv100_gr_caps_loaded {
                     status::INVALID_STATE
                 } else if populated {
                     status::OK

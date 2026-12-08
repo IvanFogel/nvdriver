@@ -233,10 +233,10 @@ fn gv100_graphics_caps_use_the_loaded_engine_for_all_three_layouts() {
         escape: escape::RM_CONTROL,
         control_node: true,
     };
-    let mut engine = super::channel_tests::RecordingEngine::default();
+    let mut engine = super::channel::NoEngine;
 
     for loaded in [false, true, false] {
-        engine.present = loaded;
+        node.gpus.facts_mut(0xb300).unwrap().gv100_gr_caps_loaded = loaded;
         let mut query = |object, cmd, params: &mut [u8], nested: &mut [u8]| {
             capability_control(
                 &mut node,

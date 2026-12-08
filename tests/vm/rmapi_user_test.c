@@ -507,6 +507,15 @@ int main(void)
     CHECK(control(fd, client, hsub, 0x20801823, block, 420, &status) == 0 && status == 0 && block[8] == 3);
     memset(block, 0, 48);
     CHECK(control(fd, client, hsub, 0x20801227, block, 48, &status) == 0 && status == 0 && block[0] == 0xb0 && block[0x28] == 1);
+    {
+        uint8_t caps[23] = {0};
+        struct { uint32_t size, pad; uint64_t table; } legacy = {sizeof(caps), 0, (uintptr_t)caps};
+        CHECK(control(fd, client, hdev, 0x801102, &legacy, sizeof(legacy), &status) == 0 &&
+              status == 0 && !memcmp(caps, block, sizeof(caps)));
+        memset(block, 0, 48);
+        CHECK(control(fd, client, hdev, 0x801109, block, 48, &status) == 0 &&
+              status == 0 && !memcmp(caps, block, sizeof(caps)) && block[0x28] == 1);
+    }
     memset(block, 0, 9240);
     CHECK(control(fd, client, hsub, 0x2080121b, block, 9240, &status) == 0 && status == 0 && block[0x2400] == 80 && block[0x2402] == 40);
     {
