@@ -16,6 +16,8 @@
 #define BYTES ((size_t)WORDS * sizeof(uint32_t))
 #define ROUNDS 8
 
+enum { CUDA_ERROR_PEER_ACCESS_UNSUPPORTED = 217 };
+
 typedef int CUresult;
 typedef int CUdevice;
 typedef void *CUcontext;
@@ -152,7 +154,10 @@ int main(void) {
         int peer = (g + 1) % ngpus;
         int can = 0;
         rc = p_cuDeviceCanAccessPeer(&can, devs[g], devs[peer]);
-        if (rc == 0 && !can) rc = 704;
+        if (rc == 0 && !can) {
+            fprintf(stderr, "Peer access is unsupported from GPU %d to GPU %d\n", g, peer);
+            rc = CUDA_ERROR_PEER_ACCESS_UNSUPPORTED;
+        }
         if (rc == 0) rc = p_cuCtxSetCurrent(ctxs[g]);
         if (rc == 0) rc = p_cuCtxEnablePeerAccess(ctxs[peer], 0);
         if (rc == 0) peer_enabled[g] = 1;
