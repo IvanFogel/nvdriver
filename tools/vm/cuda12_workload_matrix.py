@@ -59,6 +59,17 @@ def _require(condition, message):
         raise AssertionError(message)
 
 
+def _check_gemm(label, output, expected_at, tolerance=1e-2):
+    largest_error = 0.0
+    for i, actual in enumerate(output):
+        expected = expected_at(i)
+        error = abs(actual - expected)
+        if not error < tolerance:
+            raise AssertionError(f"{label} C[{i}]={actual}, expected {expected}")
+        largest_error = max(largest_error, error)
+    return largest_error
+
+
 class CUipcMemHandle(ctypes.Structure):
     _fields_ = [("reserved", ctypes.c_uint8 * 64)]
 
@@ -114,7 +125,7 @@ def _mp_worker(idx, q):
         )
         _checked_call(rt.cudaDeviceSynchronize)
         _checked_call(rt.cudaMemcpy, h_c, d_c, sz, 2)
-        _require(abs(h_c[0] - val * n) < 1e-2, f"worker {idx}: C0={h_c[0]}")
+        _check_gemm(f"worker {idx}", h_c, lambda _: val * n)
         rt.cudaFree(d_a)
         rt.cudaFree(d_b)
         rt.cudaFree(d_c)
@@ -197,8 +208,7 @@ def main():
         _checked_call(blas.cublasSgemm_v2, h, 0, 0, n, n, n, ctypes.byref(a2), d_a, n, d_b, n, ctypes.byref(b0), d_c, n)
         _checked_call(rt.cudaDeviceSynchronize)
         _checked_call(rt.cudaMemcpy, h_c, d_c, sz32, 2)
-        err_f32 = max(abs(h_c[i] - 2.0 * h_b[i]) for i in range(n * n))
-        _require(err_f32 < 1e-4, f"FP32 SGEMM max error={err_f32}")
+        err_f32 = _check_gemm("FP32 SGEMM", h_c, lambda i: 2.0 * h_b[i], 1e-4)
 
         # FP16 Tensor Core (1.0 * 0.5 * N = 64.0)
         a1 = ctypes.c_float(1.0)
@@ -209,7 +219,7 @@ def main():
         _checked_call(blas.cublasGemmEx, h, 0, 0, n, n, n, ctypes.byref(a1), d_a16, 2, n, d_b16, 2, n, ctypes.byref(b0), d_c, 0, n, 68, -1)
         _checked_call(rt.cudaDeviceSynchronize)
         _checked_call(rt.cudaMemcpy, h_c, d_c, sz32, 2)
-        _require(abs(h_c[0] - 0.5 * n) < 1e-2, f"FP16 GEMM C0={h_c[0]}")
+        _check_gemm("FP16 GEMM", h_c, lambda _: 0.5 * n)
 
         # BF16 Tensor Core (1.0 * 2.0 * N = 256.0)
         h_abf = (ctypes.c_uint16 * (n * n))(*[0x3F80] * (n * n))
@@ -219,7 +229,7 @@ def main():
         _checked_call(blas.cublasGemmEx, h, 0, 0, n, n, n, ctypes.byref(a1), d_a16, 14, n, d_b16, 14, n, ctypes.byref(b0), d_c, 0, n, 68, -1)
         _checked_call(rt.cudaDeviceSynchronize)
         _checked_call(rt.cudaMemcpy, h_c, d_c, sz32, 2)
-        _require(abs(h_c[0] - 2.0 * n) < 1e-2, f"BF16 GEMM C0={h_c[0]}")
+        _check_gemm("BF16 GEMM", h_c, lambda _: 2.0 * n)
 
         for p in (d_a, d_b, d_c, d_a16, d_b16):
             rt.cudaFree(p)
@@ -261,7 +271,7 @@ def main():
         )
         _checked_call(rt.cudaDeviceSynchronize)
         _checked_call(rt.cudaMemcpy, h_c, d_c, sz, 2)
-        _require(abs(h_c[0] - float(n)) < 1e-2, f"cuBLASLt C0={h_c[0]}")
+        _check_gemm("cuBLASLt", h_c, lambda _: float(n))
         for d in (a_desc, b_desc, c_desc):
             lt.cublasLtMatrixLayoutDestroy(d)
         lt.cublasLtMatmulDescDestroy(op_desc)
@@ -341,7 +351,7 @@ def main():
                 _checked_call(rt.cudaGraphLaunch, ge, s)
             _checked_call(rt.cudaStreamSynchronize, s)
             _checked_call(rt.cudaMemcpy, h_c, d_c, sz, 2)
-            _require(abs(h_c[0] - 5.0 * n) < 1e-2, f"graph replay C0={h_c[0]}")
+            _check_gemm("graph replay", h_c, lambda _: 5.0 * n)
             return f"replays=5 C0={h_c[0]}"
         finally:
             if capturing and s.value:
@@ -430,7 +440,7 @@ def main():
         _checked_call(blas.cublasSgemm_v2, h, 0, 0, n, n, n, ctypes.byref(alpha), m_a, n, m_b, n, ctypes.byref(beta), m_c, n)
         _checked_call(rt.cudaStreamSynchronize, s)
         c0 = a_c[0]
-        _require(abs(c0 - 3.0 * n) < 1e-2, f"managed memory SGEMM C0={c0}")
+        _check_gemm("managed memory SGEMM", a_c, lambda _: 3.0 * n)
         for p in (m_a, m_b, m_c):
             rt.cudaFree(p)
         rt.cudaStreamDestroy(s)

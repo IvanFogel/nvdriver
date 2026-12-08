@@ -12,16 +12,19 @@ SCRIPT = Path(__file__).resolve().parents[2] / "tools/vm/cuda12_workload_matrix.
 
 
 class FakeLibrary:
-    def __init__(self, status=0, product=0.0):
+    def __init__(self, status=0, product=0.0, bad_word=None):
         self.status = status
         self.product = product
+        self.bad_word = bad_word
         self.calls = []
 
     def __getattr__(self, name):
         def call(*args):
             self.calls.append(name)
             if name == "cudaMemcpy" and args[-1] == 2:
-                args[0][0] = self.product
+                args[0][:] = [self.product] * len(args[0])
+                if self.bad_word is not None:
+                    args[0][len(args[0]) // 2] = self.bad_word
             return self.status
 
         call.__name__ = name
@@ -95,6 +98,15 @@ class CudaMatrixTests(unittest.TestCase):
                 self.assertIn("WORKLOAD_FAIL multiprocess_4x_cublas worker 0: ERR:worker failed", report)
                 self.assertIn("WORKLOAD_FAIL ggml_cuda_and_nvml", report)
                 self.assertNotIn("WORKLOAD_PASS", report)
+
+    def test_worker_rejects_an_interior_wrong_or_nan_result(self):
+        for optimization in (0, 1):
+            for bad_word in (255.0, float("nan")):
+                with self.subTest(optimization=optimization, bad_word=bad_word):
+                    self.load_library.return_value = FakeLibrary(product=256.0, bad_word=bad_word)
+                    q = Queue()
+                    load_matrix(optimization)._mp_worker(0, q)
+                    self.assertIn("ERR", q.get_nowait()[1])
 
 
 if __name__ == "__main__":
