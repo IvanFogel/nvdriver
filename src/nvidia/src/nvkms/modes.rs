@@ -990,17 +990,31 @@ mod tests {
         edid[126] = 1;
         edid[127] = edid[127].wrapping_sub(1);
         edid[128..133].copy_from_slice(&[2, 3, 6, 0, 0x41]);
-        for (rate, widescreen, cinema, ultrawide) in [
-            (24, 93, 98, 103),
-            (25, 94, 99, 104),
-            (30, 95, 100, 105),
-            (48, 114, 115, 116),
-            (50, 96, 101, 106),
-            (60, 97, 102, 107),
-            (100, 117, 218, 119),
-            (120, 118, 219, 120),
+        for (rate, stock_clock_and_rate, (total, wide_sync, cinema_sync), [wide, cinema, ultra]) in [
+            (24, (296_700, 23_976), (5500, 5116, 5116), [93, 98, 103]),
+            (25, (297_000, 25_000), (5280, 4896, 5064), [94, 99, 104]),
+            (30, (296_700, 29_970), (4400, 4016, 4184), [95, 100, 105]),
+            (48, (593_380, 47_950), (5500, 5116, 5116), [114, 115, 116]),
+            (50, (594_000, 50_000), (5280, 4896, 5064), [96, 101, 106]),
+            (60, (593_410, 59_940), (4400, 4016, 4184), [97, 102, 107]),
+            (
+                100,
+                (1_188_000, 100_000),
+                (5280, 4896, 4896),
+                [117, 218, 119],
+            ),
+            (
+                120,
+                (1_186_810, 119_880),
+                (4400, 4016, 4184),
+                [118, 219, 120],
+            ),
         ] {
-            for (vic, width) in [(widescreen, 3840), (cinema, 4096), (ultrawide, 3840)] {
+            for (vic, width, sync) in [
+                (wide, 3840, wide_sync),
+                (cinema, 4096, cinema_sync),
+                (ultra, 3840, wide_sync),
+            ] {
                 edid[133] = vic;
                 edid[255] = edid[128..255]
                     .iter()
@@ -1008,8 +1022,19 @@ mod tests {
                 let mut mode = NvkmsModeTiming::default();
                 assert_eq!(validate_mode_index_from_edid(&edid, 1, &mut mode), 0);
                 assert_eq!(
-                    (mode.hdisplay, mode.vdisplay, mode.refresh_mhz),
-                    (width, 2160, rate * 1000),
+                    (mode.hdisplay, mode.hsync_start, mode.hsync_end, mode.htotal),
+                    (width, sync, sync + 88, total),
+                    "VIC {vic}"
+                );
+                assert_eq!(
+                    (mode.vdisplay, mode.vsync_start, mode.vsync_end, mode.vtotal),
+                    (2160, 2168, 2178, 2250)
+                );
+                assert_eq!(mode.flags, MODE_FLAG_PHSYNC | MODE_FLAG_PVSYNC);
+                let integer_clock_and_rate = (total * 2250 * rate / 1000, rate * 1000);
+                assert!(
+                    [integer_clock_and_rate, stock_clock_and_rate]
+                        .contains(&(mode.pixel_clock_khz, mode.refresh_mhz)),
                     "VIC {vic}"
                 );
                 assert_eq!(
