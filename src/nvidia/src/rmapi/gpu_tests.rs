@@ -216,6 +216,68 @@ fn legacy_device_capability_tables_match_the_inline_controls() {
 }
 
 #[test]
+fn gv100_legacy_gr_info_returns_the_requested_entries_after_engine_load() {
+    let mut node = Box::new(Node::new());
+    node.gpus.add(v100(0)).unwrap();
+    node.gpu_open(0).unwrap();
+    let who = caller(0, false, 1);
+    let owner = root(&mut node, &who);
+    let (rc, device) = alloc(&mut node, &who, owner, CLASS_DEVICE, &device_block(owner));
+    assert_eq!(rc, 0);
+    let (rc, subdevice) = alloc(&mut node, &who, device, CLASS_SUBDEVICE, &[0; 4]);
+    assert_eq!(rc, 0);
+    let call = Call {
+        caller: who,
+        escape: escape::RM_CONTROL,
+        control_node: true,
+    };
+    node.gpus.facts_mut(0xb300).unwrap().gr_fs = Some(GrFloorsweeping {
+        gpc_mask: 0b11,
+        tpc_masks: [0b111, 0b11, 0, 0, 0, 0, 0, 0],
+    });
+
+    for loaded in [false, true] {
+        node.gpus
+            .facts_mut(0xb300)
+            .unwrap()
+            .gv100_gr_static_info_loaded = loaded;
+        for (object, cmd, size) in [
+            (device, super::ctrl_ext7::CMD_DEV_1104, 16),
+            (subdevice, CMD_GR_INFO, 32),
+        ] {
+            let mut params = [0; 32];
+            params[..4].copy_from_slice(&2u32.to_le_bytes());
+            params[8..16].copy_from_slice(&0x2000u64.to_le_bytes());
+            for second_index in [0x08u32, 0x40] {
+                let mut entries = [0xa5; 16];
+                entries[..4].fill(0); // MAXCLIPS is the only index the 620 Vulkan ICD requests.
+                entries[8..12].copy_from_slice(&second_index.to_le_bytes());
+                let before = entries;
+                let rc = capability_control(
+                    &mut node,
+                    &mut super::channel::NoEngine,
+                    &call,
+                    [owner, object],
+                    cmd,
+                    &mut params[..size],
+                    &mut entries,
+                );
+                if !loaded {
+                    assert_eq!(rc, status::INVALID_STATE.0);
+                    assert_eq!(entries, before);
+                } else if second_index == 0x40 {
+                    assert_eq!(rc, status::INVALID_ARGUMENT.0);
+                    assert_eq!(entries, before);
+                } else {
+                    assert_eq!(rc, status::OK.0);
+                    assert_eq!((word(&entries, 4), word(&entries, 12)), (8, 10));
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn gv100_graphics_caps_use_the_loaded_engine_for_all_three_layouts() {
     // Stock 580.178.04: reports/native-hello-original-580/rea-ioctl-nested-single-gpu.json.
     let captured = hex("b02e000000000001000000100108001010008000048000");
@@ -236,7 +298,10 @@ fn gv100_graphics_caps_use_the_loaded_engine_for_all_three_layouts() {
     let mut engine = super::channel::NoEngine;
 
     for loaded in [false, true, false] {
-        node.gpus.facts_mut(0xb300).unwrap().gv100_gr_caps_loaded = loaded;
+        node.gpus
+            .facts_mut(0xb300)
+            .unwrap()
+            .gv100_gr_static_info_loaded = loaded;
         let mut query = |object, cmd, params: &mut [u8], nested: &mut [u8]| {
             capability_control(
                 &mut node,

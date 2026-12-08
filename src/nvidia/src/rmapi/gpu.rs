@@ -2695,8 +2695,8 @@ pub struct GpuFacts {
     pub fb_topology: Option<FbTopology>,
     /// GV100 GPC/TPC floorsweeping masks read at attach (`0x2080122a`, `0x2080122b`, `0x20803801`).
     pub gr_fs: Option<GrFloorsweeping>,
-    /// The loaded GV100 runtime has published the KernelGraphics static capability table.
-    pub gv100_gr_caps_loaded: bool,
+    /// The loaded GV100 runtime has published KernelGraphics static information.
+    pub gv100_gr_static_info_loaded: bool,
     /// Pre-GSP framebuffer, L2 cache, and DRAM bus geometry read from BAR0 (`0x20801301`/`0x20801303`).
     pub fb_geo: Option<FbGeometry>,
     /// Hardware FBPA/L2 ECC enabled state from `0x9a050c` bit 0 (`NV_PFB_FBPA_ECC_CONTROL`).
@@ -2982,7 +2982,7 @@ impl GpuFacts {
             bars: None,
             fb_topology: None,
             gr_fs: None,
-            gv100_gr_caps_loaded: false,
+            gv100_gr_static_info_loaded: false,
             fb_geo: None,
             ecc_enabled: false,
             active_nvlink_mask: 0,
@@ -4249,16 +4249,27 @@ pub fn gr_info_for_arch(
     params: &[u8],
     nested: &mut [u8],
 ) -> NvStatus {
+    let Some(entries) = gr_info_list(params, nested) else {
+        return status::INVALID_ARGUMENT;
+    };
+    fill_gr_info(arch, fs, entries)
+}
+
+fn gr_info_list<'a>(params: &[u8], nested: &'a mut [u8]) -> Option<&'a mut [u8]> {
     let count = get(params, 0) as usize;
-    let list_ptr = u64::from(get(params, 8)) | (u64::from(get(params, 12)) << 32);
+    let list_ptr = quad(params, 8);
     // Under R580 (`gr_info_max_size() == 0x3a`), keep the native handler limited to 58 entries
     // (`0x00..=0x39`); R620-only indices (`0x3a..=0x3e`) are answered in `gsp_route` via
     // `r620::gr_info_fill_r620_only`. Under GMC/615, `gr_info_max_size()` is 0x3f.
-    if list_ptr == 0
-        || count == 0
-        || count > crate::rmapi::abi::gr_info_max_size()
-        || nested.len() < 8 * count
-    {
+    if list_ptr == 0 || count == 0 || count > crate::rmapi::abi::gr_info_max_size() {
+        return None;
+    }
+    nested.get_mut(..8 * count)
+}
+
+fn fill_gr_info(arch: [u32; 3], fs: &GrFloorsweeping, entries: &mut [u8]) -> NvStatus {
+    // Both pointer-based controls copy their temporary list back only after every index succeeds.
+    if entries.chunks_exact(8).any(|entry| get(entry, 0) > 0x39) {
         return status::INVALID_ARGUMENT;
     }
     let gpc_count = fs.gpc_mask.count_ones();
@@ -4268,11 +4279,8 @@ pub fn gr_info_for_arch(
     }
     let (sms_per_tpc, sm_version) = gr_arch_sm_params(arch);
     let sm_count = tpc_count * sms_per_tpc;
-    for i in 0..count {
-        let idx = get(nested, 8 * i);
-        if idx > 0x39 {
-            return status::INVALID_ARGUMENT;
-        }
+    for entry in entries.chunks_exact_mut(8) {
+        let idx = get(entry, 0);
         let val: u32 = match idx {
             0x00 => 0x8,
             0x03 => 0x200,
@@ -4299,7 +4307,7 @@ pub fn gr_info_for_arch(
             0x34 => 0xf,
             _ => 0,
         };
-        put(nested, 8 * i + 4, val);
+        put(entry, 4, val);
     }
     status::OK
 }
@@ -11314,6 +11322,18 @@ impl<const N: usize, A: RmAlloc> Objects for Bound<'_, N, A> {
             CMD_THERMAL_SYSTEM_EXECUTE_V2 => {
                 crate::rmapi::nvml_ctrl::thermal_system_execute_v2(gpu.temp_celsius, params)
             }
+            ctrl_ext7::CMD_DEV_1104 | CMD_GR_INFO if gpu.is_gv100() => {
+                let Some(entries) = gr_info_list(params, self.nested) else {
+                    return status::INVALID_ARGUMENT;
+                };
+                if !gpu.gv100_gr_static_info_loaded {
+                    return status::INVALID_STATE;
+                }
+                match &gpu.gr_fs {
+                    Some(fs) => fill_gr_info(gpu.arch(), fs, entries),
+                    None => status::NOT_SUPPORTED,
+                }
+            }
             CMD_GR_INFO => match &gpu.gr_fs {
                 Some(fs) => gr_info_for_arch(gpu.arch(), fs, params, self.nested),
                 None => status::NOT_SUPPORTED,
@@ -11325,7 +11345,7 @@ impl<const N: usize, A: RmAlloc> Objects for Bound<'_, N, A> {
                 else {
                     return status::INVALID_ARGUMENT;
                 };
-                if !gpu.gv100_gr_caps_loaded {
+                if !gpu.gv100_gr_static_info_loaded {
                     return status::INVALID_STATE;
                 }
                 table.copy_from_slice(&GV100_GR_CAPS);
@@ -11335,7 +11355,7 @@ impl<const N: usize, A: RmAlloc> Objects for Bound<'_, N, A> {
                 // Device V2 (_nv022236rm) skips the copy if a prior subdevice supplied the table.
                 // Subdevice V2 (_nv058160rm) requires static info even in that case.
                 let populated = params[0x28] != 0;
-                if (method.id == CMD_GR_CAPS_V2 || !populated) && !gpu.gv100_gr_caps_loaded {
+                if (method.id == CMD_GR_CAPS_V2 || !populated) && !gpu.gv100_gr_static_info_loaded {
                     status::INVALID_STATE
                 } else if populated {
                     status::OK

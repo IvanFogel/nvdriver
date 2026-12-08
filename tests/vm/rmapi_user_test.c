@@ -90,6 +90,22 @@ static int graphics_caps_match(int fd, uint32_t client, uint32_t device, uint32_
            !memcmp(caps, dev_caps, sizeof(caps)) && !memcmp(caps, sub_caps, sizeof(caps));
 }
 
+static int graphics_info_matches(int fd, uint32_t client, uint32_t device, uint32_t subdevice)
+{
+    uint32_t device_list[] = { 0, 0, 0x0c, 0, 0x08, 0 };
+    uint32_t sub_list[] = { 0, 0, 0x0c, 0, 0x08, 0 };
+    struct { uint32_t count, pad; uint64_t ptr; } legacy = { 3, 0, (uintptr_t)device_list };
+    struct { uint32_t count, pad; uint64_t ptr; uint32_t route[4]; } sub = { 3, 0, (uintptr_t)sub_list, { 0 } };
+    uint32_t status;
+
+    if (control(fd, client, subdevice, 0x20801201, &sub, sizeof(sub), &status) || status)
+        return 0;
+    if (control(fd, client, device, 0x801104, &legacy, sizeof(legacy), &status) || status)
+        return 0;
+    return sub_list[1] == 8 && sub_list[3] == 0x700 && sub_list[5] == 80 &&
+           !memcmp(device_list, sub_list, sizeof(sub_list));
+}
+
 static int root(int fd, uint32_t *handle, uint32_t *status)
 {
     struct nvos64 a = { 0 };
@@ -525,11 +541,7 @@ int main(void)
     CHECK(graphics_caps_match(fd, client, hdev, hsub));
     memset(block, 0, 9240);
     CHECK(control(fd, client, hsub, 0x2080121b, block, 9240, &status) == 0 && status == 0 && block[0x2400] == 80 && block[0x2402] == 40);
-    {
-        uint32_t gr_list[4] = { 0x0c, 0, 0x08, 0 };
-        struct { uint32_t count, pad; uint64_t ptr; uint32_t pad2[4]; } gri = { 2, 0, (uintptr_t)gr_list, { 0 } };
-        CHECK(control(fd, client, hsub, 0x20801201, &gri, 32, &status) == 0 && status == 0 && gr_list[1] == 0x700 && gr_list[3] == 80);
-    }
+    CHECK(graphics_info_matches(fd, client, hdev, hsub));
     memset(block, 0xa5, 3);
     CHECK(control(fd, client, hdev, 0x801307, block, 3, &status) == 0 && status == 0 && block[0] == 0x0b && block[1] == 0x01 && block[2] == 0x12);
     memset(words, 0xa5, 200);
