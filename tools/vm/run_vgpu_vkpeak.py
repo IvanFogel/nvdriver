@@ -121,6 +121,8 @@ def ensure_vkpeak(vkpeak_dir: Path, force_fetch: bool = False) -> Path:
                 raise ValueError("expected one nonempty vkpeak binary in release archive")
             with zf.open(members[0]) as src, binary.open("wb") as dst:
                 shutil.copyfileobj(src, dst)
+            if binary.stat().st_size != members[0].file_size:
+                raise ValueError("incomplete vkpeak binary in release archive")
         binary.chmod(0o755)
         # Concurrent refreshes must publish the archive and its executable in the same order.
         with (vkpeak_dir / ".vkpeak-publish.lock").open("a") as lock:

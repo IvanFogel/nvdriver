@@ -74,6 +74,17 @@ class RunVgpuVkpeakTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             cache = Path(tmp)
             binary = cache / "vkpeak"
+            for extracted in (b"", b"short"):
+                with self.subTest(extracted=extracted):
+                    binary.write_bytes(b"known good")
+                    cached_archive = cache / "vkpeak-linux.zip"
+                    cached_archive.write_bytes(b"previous archive")
+                    with mock.patch.object(harness, "download_file", side_effect=lambda url, p: p.write_bytes(valid)), \
+                         mock.patch.object(zipfile.ZipFile, "open", return_value=io.BytesIO(extracted)):
+                        with self.assertRaises(ValueError):
+                            harness.ensure_vkpeak(cache, force_fetch=True)
+                    self.assertEqual(binary.read_bytes(), b"known good")
+                    self.assertEqual(cached_archive.read_bytes(), b"previous archive")
             for package, error in ((damaged, zipfile.BadZipFile), (ambiguous, ValueError)):
                 with self.subTest(error=error):
                     binary.write_bytes(b"known good")
