@@ -28,7 +28,7 @@ pub const CMD_DEV_FB_1303: u32 = 0x0080_1303;
 pub const CMD_DEV_FIFO17_1707: u32 = 0x0080_1707;
 /// `_nv022189rm` -> `_nv022190rm` (12 B): GV100 REA-verified [T4_GV100_HAL] (`st0=0x56`, `stA=0x56`).
 pub const CMD_DEV_FIFO17_170E: u32 = 0x0080_170e;
-/// `_nv022181rm` (2 B): GV100 REA-verified [T1_UNICORN] (`st0=0x1f`, `stA=0x1f`).
+/// `_nv022181rm`: device FIFO capabilities returned inline.
 pub const CMD_DEV_FIFO17_1713: u32 = 0x0080_1713;
 /// `_nv022193rm` -> `_nv022194rm` (16396 B): GV100 REA-verified [T4_GV100_HAL] (`st0=0x56`, `stA=0x56`).
 pub const CMD_DEV_FIFO17_1714: u32 = 0x0080_1714;
@@ -581,7 +581,7 @@ fn internal_0abf(params: &mut [u8]) -> NvStatus {
 
 /// `0x00801713` (`_nv022181rm`): writes GV100 FIFO engine caps `[6, 32]`, returns `OK`.
 #[inline(never)]
-fn dev_fifo_1713(params: &mut [u8]) -> NvStatus {
+pub(super) fn fifo_caps_v2(params: &mut [u8]) -> NvStatus {
     if params.len() < 2 {
         return status::INVALID_PARAM_STRUCT;
     }
@@ -761,7 +761,7 @@ pub fn dispatch(cmd: u32, params: &mut [u8]) -> Option<NvStatus> {
     let st = match cmd {
         CMD_DEV_GPU_0294 | CMD_GPU_0140 => zero_and_return(params, 4, status::OK),
         CMD_DEV_FIFO17_1707 => dev_fifo_1707(params),
-        CMD_DEV_FIFO17_1713 => dev_fifo_1713(params),
+        CMD_DEV_FIFO17_1713 => fifo_caps_v2(params),
         CMD_DEV_FIFO17_1714 => dev_fifo_1714(params),
         CMD_DEV_INTERNAL_2007 => {
             if params.is_empty() {

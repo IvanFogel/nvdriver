@@ -135,7 +135,7 @@ fn device_block(client: u32) -> [u8; 56] {
 }
 
 #[test]
-fn legacy_device_framebuffer_caps_match_the_inline_control() {
+fn legacy_device_capability_tables_match_the_inline_controls() {
     use super::{channel::NoEngine, ctrl_ext3, memory::NoOs};
 
     let mut node = Box::new(Node::new());
@@ -171,18 +171,28 @@ fn legacy_device_framebuffer_caps_match_the_inline_control() {
         );
         word(&top, 28)
     };
-    let mut inline = [0; 3];
-    assert_eq!(control(CMD_FB_CAPS_V2, &mut inline, &mut []), 0);
-    assert_eq!(inline, [0x0b, 0x01, 0x12]);
-    let mut params = [0; 16];
-    params[..4].copy_from_slice(&3u32.to_le_bytes());
-    params[8..].copy_from_slice(&0x2000u64.to_le_bytes());
-    let mut table = [0xa5; 3];
-    assert_eq!(
-        control(ctrl_ext3::CMD_DEV_FB_1301, &mut params, &mut table),
-        0
-    );
-    assert_eq!(table, inline);
+    for (legacy, v2, expected) in [
+        (
+            ctrl_ext3::CMD_DEV_FB_1301,
+            CMD_FB_CAPS_V2,
+            &[0x0b, 0x01, 0x12][..],
+        ),
+        (
+            ctrl_ext3::CMD_DEV_FIFO_1701,
+            super::ctrl_ext5::CMD_DEV_FIFO17_1713,
+            &[0x06, 0x20],
+        ),
+    ] {
+        let mut inline = std::vec![0; expected.len()];
+        assert_eq!(control(v2, &mut inline, &mut []), 0);
+        assert_eq!(inline, expected);
+        let mut params = [0; 16];
+        params[..4].copy_from_slice(&(expected.len() as u32).to_le_bytes());
+        params[8..].copy_from_slice(&0x2000u64.to_le_bytes());
+        let mut table = std::vec![0xa5; expected.len()];
+        assert_eq!(control(legacy, &mut params, &mut table), 0);
+        assert_eq!(table, inline);
+    }
 }
 
 #[test]

@@ -3633,6 +3633,14 @@ pub fn bus_info_v2(gpu_id: u32, params: &mut [u8]) -> NvStatus {
     status::OK
 }
 
+/// Extract the checked nested output for a legacy NV0080 capability table.
+fn legacy_caps_table<'a>(params: &[u8], nested: &'a mut [u8], size: usize) -> Option<&'a mut [u8]> {
+    if params.len() != 16 || get(params, 0) != size as u32 || quad(params, 8) == 0 {
+        return None;
+    }
+    nested.get_mut(..size)
+}
+
 /// 0x20801802 `NV2080_CTRL_CMD_BUS_GET_INFO` (v1 converter, 16-byte top params +
 /// `count * 8` nested list of `(index, data)` pairs).
 #[inline(never)]
@@ -11327,24 +11335,24 @@ impl<const N: usize, A: RmAlloc> Objects for Bound<'_, N, A> {
             CMD_GPU_SHORT_NAME_STRING => {
                 gpu_short_name_string_for_gpu(gpu, &gsp_short_name, params)
             }
-            // Both device framebuffer controls return the same table. V1 uses a nested
-            // buffer and V2 carries it inline (_nv022177rm and _nv022176rm on 580).
+            // The original device controls return the same table in both ABI layouts.
             ctrl_ext3::CMD_DEV_FB_1301 | CMD_FB_CAPS_V2 => {
                 let caps = [0x0b, 0x01, if gpu.props.is_virtual { 0x02 } else { 0x12 }];
                 let output = if method.id == CMD_FB_CAPS_V2 {
                     params
                 } else {
-                    if get(params, 0) != caps.len() as u32
-                        || quad(params, 8) == 0
-                        || self.nested.len() < caps.len()
-                    {
+                    let Some(table) = legacy_caps_table(params, self.nested, caps.len()) else {
                         return status::INVALID_ARGUMENT;
-                    }
-                    &mut *self.nested
+                    };
+                    table
                 };
                 output[..caps.len()].copy_from_slice(&caps);
                 status::OK
             }
+            ctrl_ext3::CMD_DEV_FIFO_1701 => match legacy_caps_table(params, self.nested, 2) {
+                Some(table) => ctrl_ext5::fifo_caps_v2(table),
+                None => status::INVALID_ARGUMENT,
+            },
             // 0x801308 `_nv022261rm` [A]: stores ZBC reference mode (< 4) at Device+0x1dc.
             CMD_FB_SET_ZBC_REFERENCED => {
                 if get(params, 0) < 4 {
