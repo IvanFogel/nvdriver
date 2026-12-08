@@ -168,6 +168,7 @@ class TorchMath(unittest.TestCase):
             patch.object(parity, "run_single_gpu_suite", return_value={}),
             patch.object(parity.mp, "get_context", return_value=SimpleNamespace(Queue=lambda: results)),
             patch.object(parity.mp, "spawn", side_effect=fake_spawn),
+            patch.object(parity.dist, "is_nccl_available", return_value=True),
             redirect_stdout(StringIO()),
         ):
             self.assertEqual(parity.main(), 0)
