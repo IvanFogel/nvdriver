@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import tempfile
 import unittest
 from unittest import mock
@@ -105,8 +106,12 @@ class TraceAndResourceGeneratorsTest(unittest.TestCase):
         pointer = bytearray(48)
         pointer[16] = 1
         nonnull = dict(allocation, before=pointer.hex(), after=pointer.hex())
+
+        def format_ok(command, **kwargs):
+            return subprocess.CompletedProcess(command, 0, stdout=kwargs.get("input", ""))
+
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(mod, "ROOT", Path(tmp)), \
-                mock.patch.object(mod.subprocess, "run") as format_source:
+                mock.patch.object(mod.subprocess, "run", side_effect=format_ok) as format_source:
             target = Path(tmp) / "src/nvidia/tests/recorded_trace.rs"
             provenance = Path(tmp) / "reports/trace-fixture-provenance.json"
             for dest in (target, provenance):
