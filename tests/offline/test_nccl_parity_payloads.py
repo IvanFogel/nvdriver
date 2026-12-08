@@ -63,6 +63,7 @@ class TestNcclParityPayloads(unittest.TestCase):
                 "reduce_scatter_val": float(value),
                 "reduce_scatter_digest": digest([value] * 64),
                 "ddp_weight_digest": "ddp-weight",
+                "ddp_parameters_digest": "all-ddp-parameters",
             }
             for rank, value in enumerate((3, 6))
         ]
@@ -84,6 +85,10 @@ class TestNcclParityPayloads(unittest.TestCase):
         self.assertEqual(report["passed"], expected_status == 0)
         self.assertEqual(report["nccl"]["all_synced"], expected_status == 0)
         return report["nccl"]
+
+    def test_rejects_ddp_divergence_outside_first_weight(self):
+        self.results[1]["ddp_parameters_digest"] = "different-final-bias"
+        self.run_gate(1)
 
     def test_accepts_expected_collective_payloads(self):
         report = self.run_gate(0)
