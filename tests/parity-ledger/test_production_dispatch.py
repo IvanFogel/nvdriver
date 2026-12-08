@@ -25,6 +25,10 @@ mod nested_tests {
     }
 }
 const EXAMPLE: &str = "cmd == 0x20800303";
+#[cfg(test)]
+pub(crate) mod client_tests {
+    pub fn from_fixture(cmd: u32) -> bool { cmd == 0x20800505 }
+}
 fn after(cmd: u32) -> bool { cmd == 0x20800404 }
 '''
         with tempfile.TemporaryDirectory() as tmp:

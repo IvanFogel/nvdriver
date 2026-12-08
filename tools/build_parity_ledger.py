@@ -72,7 +72,9 @@ _RUST_LITERAL = re.compile(
     r"'(?:\\(?:u\{[0-9a-fA-F_]+\}|x[0-9a-fA-F]{2}|.)|[^'\\\n])'",
     re.DOTALL,
 )
-_TEST_MODULE = re.compile(r"#\[\s*cfg\(\s*test\s*\)\s*\]\s*(?:#\[[^\]]+\]\s*)*mod\s+\w+\s*\{")
+_TEST_MODULE = re.compile(
+    r"#\[\s*cfg\(\s*test\s*\)\s*\]\s*(?:#\[[^\]]+\]\s*)*(?:pub(?:\s*\([^)]*\))?\s+)?mod\s+\w+\s*\{"
+)
 
 
 def strip_rust_comments(text: str, *, mask_literals: bool = False) -> str:
