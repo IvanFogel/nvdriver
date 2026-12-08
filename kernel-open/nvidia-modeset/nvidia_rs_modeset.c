@@ -1579,7 +1579,7 @@ static int kms_query_connectors(struct nv_rs_kms_device *dev,
 		c = &out_conns[count];
 		memset(c, 0, sizeof(*c));
 		c->dpy_id = dpy_id;
-		c->physical_index = count;
+		c->physical_index = U32_MAX; /* GET_CONNECTOR may not supply an index. */
 		c->sor_index = count % (dev->caps.max_sors ? dev->caps.max_sors : 4);
 		c->possible_heads = head_mask;
 		c->connected = (connected_mask & dpy_id) ? 1 : 0;
@@ -5768,30 +5768,39 @@ static struct nv_rs_connector_class nv_rs_connector_class(u32 type)
 	}
 }
 
-static void nv_rs_connector_indices(const struct nv_rs_kms_device_slot *dev, u32 index,
-				    u32 *type_index, u32 *legacy_index)
+static u32 nv_rs_connector_group(u32 type, bool legacy)
 {
-	struct nv_rs_connector_class target = nv_rs_connector_class(dev->conns[index].type);
-	u32 i, j;
+	u32 connector_type = nv_rs_connector_class(type).type;
 
-	*type_index = *legacy_index = 0;
+	/* The legacy namespace numbers CRT and DFP connectors independently. */
+	return legacy ? (connector_type == 1) : connector_type;
+}
+
+static u32 nv_rs_connector_index(const struct nv_rs_kms_device_slot *dev, u32 index, bool legacy)
+{
+	const struct nv_rs_kms_connector_info *target = &dev->conns[index];
+	u32 group = nv_rs_connector_group(target->type, legacy);
+	u32 i, j, ordinal = 0;
+
 	for (i = 0; i < index; i++) {
 		const struct nv_rs_kms_connector_info *ci = &dev->conns[i];
-		struct nv_rs_connector_class cls = nv_rs_connector_class(ci->type);
 
-		/* Several display IDs may refer to a single physical connector. */
-		if (ci->physical_index == dev->conns[index].physical_index)
-			break;
-		for (j = 0; j < i; j++)
-			if (dev->conns[j].physical_index == ci->physical_index)
-				break;
-		if (j != i)
+		if (nv_rs_connector_group(ci->type, legacy) != group)
 			continue;
-		if (cls.type == target.type)
-			(*type_index)++;
-		if ((cls.type == 1) == (target.type == 1)) /* legacy CRT or DFP */
-			(*legacy_index)++;
+		if (ci->physical_index != U32_MAX) {
+			if (ci->physical_index == target->physical_index)
+				break;
+			/* Count only the first display ID on this port within the group. */
+			for (j = 0; j < i; j++)
+				if (dev->conns[j].physical_index == ci->physical_index &&
+				    nv_rs_connector_group(dev->conns[j].type, legacy) == group)
+					break;
+			if (j != i)
+				continue;
+		}
+		ordinal++;
 	}
+	return ordinal;
 }
 
 static long nv_rs_modeset_query_connector_static_data(struct nv_rs_modeset_file *f,
@@ -5820,7 +5829,10 @@ static long nv_rs_modeset_query_connector_static_data(struct nv_rs_modeset_file 
 	if (dev && req[1] >= 1u && req[1] <= dev->num_disps &&
 	    req[2] >= 1u && req[2] <= dev->num_conns) {
 		ci = dev->conns[req[2] - 1u];
-		nv_rs_connector_indices(dev, req[2] - 1u, &type_index, &legacy_index);
+		type_index = nv_rs_connector_index(dev, req[2] - 1u, false);
+		legacy_index = nv_rs_connector_index(dev, req[2] - 1u, true);
+		if (ci.physical_index == U32_MAX)
+			ci.physical_index = req[2] - 1u; /* Public fallback for this handle. */
 		found = true;
 	}
 	mutex_unlock(&f->lock);
@@ -5938,7 +5950,7 @@ static long nv_rs_modeset_query_dpy_dynamic_data(struct nv_rs_modeset_file *f,
 	u32 max_pclk_khz = 1620000u; /* 1.62 GHz display max pixel clock */
 	u8 connected;
 	u8 monitor_name[14] = { 0 }; /* E-EDID monitor name is at most 13 bytes. */
-	u32 type_index = 0, legacy_index;
+	u32 type_index = 0;
 	struct nv_rs_connector_class cls;
 	u32 i;
 	int rc;
@@ -5970,7 +5982,7 @@ static long nv_rs_modeset_query_dpy_dynamic_data(struct nv_rs_modeset_file *f,
 		for (i = 0; i < dev->num_conns; i++) {
 			if (dev->conns[i].dpy_id == dpy_id) {
 				ci = dev->conns[i];
-				nv_rs_connector_indices(dev, i, &type_index, &legacy_index);
+				type_index = nv_rs_connector_index(dev, i, false);
 				found = true;
 				break;
 			}
@@ -6043,7 +6055,7 @@ static long nv_rs_modeset_query_dpy_dynamic_data(struct nv_rs_modeset_file *f,
 			u16 bsz = (u16)edid_len;
 
 			(void)nv_rs_nvkms_edid_name(edid_buf, edid_len, monitor_name,
-						    sizeof(monitor_name) - 1);
+						    sizeof(monitor_name));
 			reply[0x086u] = edid_buf[22]; /* heightInCM */
 			reply[0x087u] = edid_buf[21]; /* widthInCM */
 			memcpy(reply + 0x0ceu, &bsz, sizeof(bsz));

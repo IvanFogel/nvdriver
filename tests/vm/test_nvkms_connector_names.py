@@ -17,6 +17,7 @@ MOCK = r'''
 typedef uint32_t u32;
 typedef uint16_t u16;
 typedef uint8_t u8;
+#define U32_MAX UINT32_MAX
 #define __user
 #define copy_from_user(d, s, n) (memcpy(d, s, n), 0)
 #define copy_to_user copy_from_user
@@ -34,28 +35,30 @@ typedef uint8_t u8;
 #define strscpy(d,s,n) snprintf(d,n,"%s",s)
 #define NV_RS_KMS_EDID_MAX_BYTES 2048
 static size_t nv_rs_nvkms_edid_name(const u8 *edid, u32 len, u8 *name, size_t max) {
-    return edid[54] && len >= 128 ? (size_t)snprintf((char *)name, max, "Panel") : 0;
+    return len >= 128 && edid[57] == 0xfc
+        ? (size_t)snprintf((char *)name, max, "%.13s", (const char *)edid + 59) : 0;
 }
 '''
 FIXTURE = r'''
 struct nv_rs_kms_device {};
-struct nv_rs_kms_device_slot { u32 num_disps, num_conns; struct nv_rs_kms_device *kms_dev; struct nv_rs_kms_connector_info conns[6]; };
+struct nv_rs_kms_device_slot { u32 num_disps, num_conns; struct nv_rs_kms_device *kms_dev; struct nv_rs_kms_connector_info conns[8]; };
 struct nv_rs_modeset_file { struct nv_rs_kms_device_slot dev; };
 struct nv_rs_kms_ioctl_params { uintptr_t address; u32 size; };
 #define nv_rs_modeset_find_device_locked(f, h) ((h) == 1 ? &(f)->dev : NULL)
 '''
 CASES = r'''
 int main(void) {
-    struct nv_rs_modeset_file file = { .dev = { .num_disps = 1, .num_conns = 6 } };
-    const u32 types[] = {NV_RS_KMS_CONN_HDMI, NV_RS_KMS_CONN_VGA, NV_RS_KMS_CONN_DP, NV_RS_KMS_CONN_EDP, NV_RS_KMS_CONN_DP, NV_RS_KMS_CONN_DVI};
-    const u32 legacy[] = {0, 0, 1, 2, 1, 3}, index[] = {0, 0, 0, 1, 0, 0};
-    const u32 physical[] = {7, 8, 9, 10, 9, 12};
-    const char *names[] = {"HDMI-0", "VGA-0", "DP-0", "DP-1", "DP-0", "DVI-D-0"};
-    for (u32 i = 0; i < 6; i++) {
+    struct nv_rs_modeset_file file = { .dev = { .num_disps = 1, .num_conns = 8 } };
+    const u32 types[] = {NV_RS_KMS_CONN_HDMI, NV_RS_KMS_CONN_DP, NV_RS_KMS_CONN_DP, NV_RS_KMS_CONN_VGA,
+                         NV_RS_KMS_CONN_EDP, NV_RS_KMS_CONN_DP, NV_RS_KMS_CONN_DVI, NV_RS_KMS_CONN_HDMI};
+    const u32 legacy[] = {0, 1, 2, 0, 3, 1, 4, 1}, index[] = {0, 0, 1, 0, 2, 0, 0, 1};
+    const u32 physical[] = {2, 9, U32_MAX, 8, 10, 9, 12, 9};
+    const char *names[] = {"HDMI-0", "DP-0", "DP-1", "VGA-0", "DP-2", "DP-0", "DVI-D-0", "HDMI-1"};
+    for (u32 i = 0; i < 8; i++) {
         struct nv_rs_kms_connector_info *ci = &file.dev.conns[i];
         ci->dpy_id = 1u << i; ci->physical_index = physical[i]; ci->type = types[i]; ci->connected = 1;
     }
-    for (u32 i = 0; i < 6; i++) {
+    for (u32 i = 0; i < 8; i++) {
         u32 static_buf[11] = {1, 1, i + 1};
         struct nv_rs_kms_ioctl_params s = {(uintptr_t)static_buf, sizeof(static_buf)};
         u8 dynamic_buf[37160] = {0}, *edid = dynamic_buf + 22;
@@ -65,13 +68,14 @@ int main(void) {
         assert(nv_rs_modeset_query_dpy_dynamic_data(&file, &d) == 0);
         assert(strcmp(name, names[i]) == 0);
         assert(nv_rs_modeset_query_connector_static_data(&file, &s) == 0);
-        assert(static_buf[5] == legacy[i] && static_buf[7] == index[i] && static_buf[9] == physical[i]);
+        assert(static_buf[5] == legacy[i] && static_buf[7] == index[i] && static_buf[9] == (physical[i] == U32_MAX ? i : physical[i]));
         dynamic_buf[14] = 1; dynamic_buf[20] = 128;
-        memset(edid + 1, 0xff, 6); edid[54] = 1;
+        memset(edid + 1, 0xff, 6); edid[57] = 0xfc;
+        memcpy(edid + 59, "ABCDEFGHIJKLM", 13);
         for (u32 j = 0; j < 127; j++) edid[127] -= edid[j];
         assert(nv_rs_modeset_query_dpy_dynamic_data(&file, &d) == 0);
         char expected[32];
-        snprintf(expected, sizeof(expected), "Panel (%s)", names[i]);
+        snprintf(expected, sizeof(expected), "ABCDEFGHIJKLM (%s)", names[i]);
         assert(strcmp(name, expected) == 0);
     }
 }
