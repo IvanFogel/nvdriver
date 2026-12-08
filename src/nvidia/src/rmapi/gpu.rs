@@ -4255,7 +4255,7 @@ pub fn gr_info_for_arch(
     fill_gr_info(arch, fs, entries)
 }
 
-fn gr_info_list<'a>(params: &[u8], nested: &'a mut [u8]) -> Option<&'a mut [u8]> {
+fn gr_info_list<'a>(params: &[u8], nested: &'a mut [u8]) -> Option<&'a mut [[u8; 8]]> {
     let count = get(params, 0) as usize;
     let list_ptr = quad(params, 8);
     // Under R580 (`gr_info_max_size() == 0x3a`), keep the native handler limited to 58 entries
@@ -4264,12 +4264,12 @@ fn gr_info_list<'a>(params: &[u8], nested: &'a mut [u8]) -> Option<&'a mut [u8]>
     if list_ptr == 0 || count == 0 || count > crate::rmapi::abi::gr_info_max_size() {
         return None;
     }
-    nested.get_mut(..8 * count)
+    nested.as_chunks_mut::<8>().0.get_mut(..count)
 }
 
-fn fill_gr_info(arch: [u32; 3], fs: &GrFloorsweeping, entries: &mut [u8]) -> NvStatus {
+fn fill_gr_info(arch: [u32; 3], fs: &GrFloorsweeping, entries: &mut [[u8; 8]]) -> NvStatus {
     // Both pointer-based controls copy their temporary list back only after every index succeeds.
-    if entries.chunks_exact(8).any(|entry| get(entry, 0) > 0x39) {
+    if entries.iter().any(|entry| get(entry, 0) > 0x39) {
         return status::INVALID_ARGUMENT;
     }
     let gpc_count = fs.gpc_mask.count_ones();
@@ -4279,7 +4279,7 @@ fn fill_gr_info(arch: [u32; 3], fs: &GrFloorsweeping, entries: &mut [u8]) -> NvS
     }
     let (sms_per_tpc, sm_version) = gr_arch_sm_params(arch);
     let sm_count = tpc_count * sms_per_tpc;
-    for entry in entries.chunks_exact_mut(8) {
+    for entry in entries {
         let idx = get(entry, 0);
         let val: u32 = match idx {
             0x00 => 0x8,
