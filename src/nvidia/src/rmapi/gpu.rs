@@ -1080,7 +1080,7 @@ pub const IMPLEMENTED: [u32; 2077] = [
     ctrl_ext5::CMD_DEV_GPU_0297,
     ctrl_ext5::CMD_DEV_FIFO_1107,
     ctrl_ext5::CMD_DEV_FIFO_1108,
-    ctrl_ext5::CMD_DEV_FIFO_1109,
+    ctrl_ext5::CMD_DEV_GR_CAPS_V2,
     ctrl_ext5::CMD_DEV_FB_1303,
     ctrl_ext5::CMD_DEV_FIFO17_1707,
     ctrl_ext5::CMD_DEV_FIFO17_170E,
@@ -4301,15 +4301,15 @@ pub fn gr_info_for_arch(
     status::OK
 }
 
+// Stock GV100 table in reports/native-hello-original-580/rea-ioctl-nested-single-gpu.json.
+const GV100_GR_CAPS: [u8; 23] = [
+    0xb0, 0x2e, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x10, 0x01, 0x08, 0x00, 0x10,
+    0x10, 0x00, 0x80, 0x00, 0x04, 0x80, 0x00,
+];
+
 /// 0x20801227 `NV2080_CTRL_CMD_GR_GET_CAPS_V2` (`_nv058160rm` [D], 48 bytes).
 pub fn gr_caps_v2(params: &mut [u8]) -> NvStatus {
-    const GV100_GR_CAPS: [u8; 23] = [
-        0xb0, 0x2e, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x10, 0x01, 0x08, 0x00,
-        0x10, 0x10, 0x00, 0x80, 0x00, 0x04, 0x80, 0x00,
-    ];
-    for (i, &b) in GV100_GR_CAPS.iter().enumerate() {
-        params[i] = b;
-    }
+    params[..GV100_GR_CAPS.len()].copy_from_slice(&GV100_GR_CAPS);
     params[0x28] = 1;
     status::OK
 }
@@ -11315,6 +11315,32 @@ impl<const N: usize, A: RmAlloc> Objects for Bound<'_, N, A> {
                 Some(fs) => gr_info_for_arch(gpu.arch(), fs, params, self.nested),
                 None => status::NOT_SUPPORTED,
             },
+            // On GV100 the live engine is published after GR load and a successful golden save.
+            // Attach-time GPC/TPC masks alone do not provide the KernelGraphics static info.
+            ctrl_ext3::CMD_DEV_GR_1102 if gpu.is_gv100() => {
+                let Some(table) = legacy_caps_table(params, self.nested, GV100_GR_CAPS.len())
+                else {
+                    return status::INVALID_ARGUMENT;
+                };
+                if !self.engine.present(entry.gpu_id) {
+                    return status::INVALID_STATE;
+                }
+                table.copy_from_slice(&GV100_GR_CAPS);
+                status::OK
+            }
+            ctrl_ext5::CMD_DEV_GR_CAPS_V2 | CMD_GR_CAPS_V2 if gpu.is_gv100() => {
+                // Device V2 (_nv022236rm) skips the copy if a prior subdevice supplied the table.
+                // Subdevice V2 (_nv058160rm) requires static info even in that case.
+                let populated = params[0x28] != 0;
+                if (method.id == CMD_GR_CAPS_V2 || !populated) && !self.engine.present(entry.gpu_id)
+                {
+                    status::INVALID_STATE
+                } else if populated {
+                    status::OK
+                } else {
+                    gr_caps_v2(params)
+                }
+            }
             CMD_GR_CAPS_V2 => match &gpu.gr_fs {
                 Some(_) => gr_caps_v2(params),
                 None => status::NOT_SUPPORTED,
@@ -11491,7 +11517,7 @@ impl<const N: usize, A: RmAlloc> Objects for Bound<'_, N, A> {
                 }
                 None => status::NOT_SUPPORTED,
             },
-            0x80_1109 => {
+            ctrl_ext5::CMD_DEV_GR_CAPS_V2 => {
                 if params.len() < 20 {
                     return status::INVALID_PARAM_STRUCT;
                 }
