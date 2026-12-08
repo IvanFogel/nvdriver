@@ -1527,16 +1527,34 @@ mod tests {
     #[test]
     fn preferred_dtd_follows_the_feature_byte_for_legacy_edids() {
         let mut edid = virtual_edid();
-        for (revision, feature, preferred) in [(1, 0, 0), (2, 2, 1), (3, 0, 0), (4, 0, 1)] {
+        // Make room for a second DTD. CTA 1080p120 uses the 1080p60 raster at twice the clock.
+        edid.copy_within(54..108, 72);
+        edid[72..74].copy_from_slice(&29_700u16.to_le_bytes()); // 297 MHz in 10 kHz units.
+        for (revision, feature, first_preferred) in [
+            (1, 0, 0),
+            (1, 2, 1),
+            (2, 0, 0),
+            (2, 2, 1),
+            (3, 0, 0),
+            (3, 2, 1),
+            (4, 0, 1),
+            (4, 2, 1),
+        ] {
             edid[19] = revision;
             edid[24] = feature;
-            edid[127] = edid[..127].iter().fold(0u8, |sum, &b| sum.wrapping_sub(b));
-            let mut mode = NvkmsModeTiming::default();
-            assert_eq!(validate_mode_index_from_edid(&edid, 0, &mut mode), 0);
-            assert_eq!((mode.hdisplay, mode.vdisplay), (1920, 1080));
-            assert_eq!(mode.preferred, preferred);
-            assert_eq!(validate_mode_index_from_edid(&edid, 1, &mut mode), 0);
-            assert_eq!(mode.preferred, 0);
+            update_block_checksum(&mut edid);
+            for (index, refresh_mhz, preferred) in [(0, 60_000, first_preferred), (1, 120_000, 0)] {
+                let mut mode = NvkmsModeTiming::default();
+                assert_eq!(validate_mode_index_from_edid(&edid, index, &mut mode), 0);
+                assert_eq!(
+                    (mode.hdisplay, mode.vdisplay, mode.refresh_mhz),
+                    (1920, 1080, refresh_mhz)
+                );
+                assert_eq!(
+                    mode.preferred, preferred,
+                    "EDID 1.{revision}, feature {feature:#04x}, mode index {index}"
+                );
+            }
         }
     }
 
