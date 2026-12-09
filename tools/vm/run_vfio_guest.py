@@ -26,14 +26,12 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from typing import BinaryIO, Dict, Iterable, List, Optional, Sequence, Tuple
-
-from run_vgpu_vkpeak import extract_bzimage_release
+from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "target/vm-vfio"
 FS = OUT / "root"
-VMLINUZ = ROOT / "target/vm/vmlinuz"  # Optional EDU-built kernel candidate.
+VMLINUZ = ROOT / "target/vm/vmlinuz"
 INITRAMFS = OUT / "initramfs.cpio.gz"
 LOG_OUT = ROOT / "reports/vfio-guest-serial.log"
 REPORT_OUT = ROOT / "reports/vfio-guest-result.json"
@@ -585,49 +583,6 @@ def evaluate_clean_unload(driver: str, serial_log: str) -> bool:
     return True
 
 
-def copy_kernel_candidate(source: Path, output: BinaryIO) -> str | None:
-    """Return source-read errors for fallback. Errors writing the snapshot propagate."""
-    try:
-        reader = source.open("rb")
-    except PermissionError as error:
-        if source == VMLINUZ:
-            return str(error)
-        try:
-            subprocess.run(["sudo", "-n", "cat", str(source)], stdout=output, check=True, timeout=60)
-        except (OSError, subprocess.SubprocessError) as error:
-            return str(error)
-    except OSError as error:
-        return str(error)
-    else:
-        with reader:
-            while True:
-                try:
-                    chunk = reader.read(1024 * 1024)
-                except OSError as error:
-                    return str(error)
-                if not chunk:
-                    break
-                output.write(chunk)
-    return None
-
-
-def stage_vfio_kernel(release: str, destination: Path) -> None:
-    """Snapshot an x86 boot image with the running kernel's embedded release."""
-    rejected = []
-    candidates = (VMLINUZ, Path(f"/usr/lib/modules/{release}/vmlinuz"), Path(f"/boot/vmlinuz-{release}"))
-    for source in candidates:
-        with destination.open("wb") as output:
-            error = copy_kernel_candidate(source, output)
-        if error is not None:
-            rejected.append(f"{source}: {error}")
-            continue
-        observed = extract_bzimage_release(destination)
-        if observed == release:
-            return
-        rejected.append(f"{source}: release {observed!r}")
-    raise RuntimeError(f"No usable kernel image for {release!r}: " + "; ".join(rejected))
-
-
 def build_initramfs(guest_cmd: str, extra_modparams: str, driver: str, out_dir: Path, initramfs_path: Path, mount_block: str = "", stage_virtio: bool = False) -> None:
     fs = out_dir / "root"
     if fs.exists():
@@ -672,6 +627,10 @@ def build_initramfs(guest_cmd: str, extra_modparams: str, driver: str, out_dir: 
             kind, src = resolve_host_kmod_kind(kbase, rel, builtin_lines)
             if kind not in ("builtin", "missing") and src is not None:
                 stage_host_kmod(kind, src, fs / "kmods" / f"{mod_name}.ko")
+
+    if not VMLINUZ.exists():
+        VMLINUZ.parent.mkdir(parents=True, exist_ok=True)
+        sh(f"sudo -n cat /boot/vmlinuz-{kver} > {VMLINUZ}")
 
     kmod_insmod_lines = "\n".join(f"insmod /kmods/{name}" for name in staged_kmods)
 
@@ -1169,6 +1128,7 @@ def main() -> int:
     tag = "-".join(b.replace(":", "_").replace(".", "_") for b in bdfs) + f"-{args.driver}"
     out_dir = OUT / tag
     out_dir.mkdir(parents=True, exist_ok=True)
+    initramfs_path = out_dir / "initramfs.cpio.gz"
     log_out = ROOT / f"reports/vfio-guest-{tag}.log"
     report_out = ROOT / f"reports/vfio-guest-{tag}.json"
 
@@ -1195,41 +1155,35 @@ def main() -> int:
         block_index += 1
     mount_block = "\n".join(mount_lines)
 
-    # Keep both QEMU inputs private until this invocation exits, even for the same BDF/driver.
-    with tempfile.TemporaryDirectory(dir=out_dir, prefix="boot-") as tmp:
-        work = Path(tmp)
-        vmlinuz = work / "vmlinuz"
-        initramfs_path = work / "initramfs.cpio.gz"
-        stage_vfio_kernel(os.uname().release, vmlinuz)
-        for bdf in bdfs:
-            ensure_vfio_bound(bdf, force_unbind=args.force_unbind)
-        build_initramfs(args.cmd, args.modparams, args.driver, work, initramfs_path, mount_block, bool(args.extra_blk))
+    for bdf in bdfs:
+        ensure_vfio_bound(bdf, force_unbind=args.force_unbind)
+    build_initramfs(args.cmd, args.modparams, args.driver, out_dir, initramfs_path, mount_block, bool(args.extra_blk))
 
-        hole64_gb = max(64, 64 * len(bdfs))
-        ram_mb = int(os.environ.get("NV_RS_VM_RAM_MB") or max(4096, 2048 * len(bdfs)))
-        qemu_cmd = build_qemu_cmd(
-            bdfs,
-            ram_mb=ram_mb,
-            hole64_gb=hole64_gb,
-            root=ROOT,
-            extra_args=extra_args,
-            vmlinuz=vmlinuz,
-            initramfs=initramfs_path,
-            rombar_off=args.rombar_off,
-            romfile=args.romfile,
-        )
+    hole64_gb = max(64, 64 * len(bdfs))
+    ram_mb = int(os.environ.get("NV_RS_VM_RAM_MB") or max(4096, 2048 * len(bdfs)))
+    qemu_cmd = build_qemu_cmd(
+        bdfs,
+        ram_mb=ram_mb,
+        hole64_gb=hole64_gb,
+        root=ROOT,
+        extra_args=extra_args,
+        vmlinuz=VMLINUZ,
+        initramfs=initramfs_path,
+        rombar_off=args.rombar_off,
+        romfile=args.romfile,
+    )
 
-        t0 = time.monotonic()
-        timed_out = False
-        try:
-            proc = subprocess.run(qemu_cmd, capture_output=True, text=True, timeout=args.timeout)
-            out = proc.stdout + proc.stderr
-            rc = proc.returncode
-        except subprocess.TimeoutExpired as e:
-            timed_out = True
-            out = (e.stdout or b"").decode(errors="replace") + (e.stderr or b"").decode(errors="replace")
-            rc = None
-        elapsed_ms = round((time.monotonic() - t0) * 1000.0, 1)
+    t0 = time.monotonic()
+    timed_out = False
+    try:
+        proc = subprocess.run(qemu_cmd, capture_output=True, text=True, timeout=args.timeout)
+        out = proc.stdout + proc.stderr
+        rc = proc.returncode
+    except subprocess.TimeoutExpired as e:
+        timed_out = True
+        out = (e.stdout or b"").decode(errors="replace") + (e.stderr or b"").decode(errors="replace")
+        rc = None
+    elapsed_ms = round((time.monotonic() - t0) * 1000.0, 1)
 
     log_out.write_text(out)
     run_rc = None

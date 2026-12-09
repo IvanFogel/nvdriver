@@ -1,6 +1,7 @@
 """Exercise the EDU runner's reporting with simulated subprocess outcomes."""
 
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -11,7 +12,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[2]
 MODULE = ROOT / "tools/vm/run_guest.py"
@@ -95,6 +96,25 @@ class GuestReportTests(unittest.TestCase):
             error.startswith("cannot hash EDU guest input target/vm/vmlinuz:")
             for error in errors
         ))
+
+    def test_boots_and_hashes_the_edu_kernel_with_a_legacy_fallback(self):
+        legacy = self.root / "target/vm/vmlinuz"
+        edu = legacy.with_name("edu-vmlinuz")
+        for expected, keep_legacy in ((legacy, True), (edu, True), (edu, False)):
+            with self.subTest(kernel=expected.name, legacy=keep_legacy):
+                expected.write_bytes(expected.name.encode())
+                if not keep_legacy:
+                    legacy.unlink()
+                launch = Mock(return_value=subprocess.CompletedProcess([], 1, "", ""))
+                self.run_fixture(launch)
+                launch.assert_called_once()
+                command = launch.call_args.args[0]
+                self.assertEqual(command[command.index("-kernel") + 1], str(expected))
+                inputs = json.loads(self.report.read_text(encoding="utf-8"))["inputs"]
+                hashes = {path: value for path, value in inputs.items() if path.endswith("vmlinuz")}
+                self.assertEqual(hashes, {
+                    str(expected.relative_to(self.root)): hashlib.sha256(expected.read_bytes()).hexdigest(),
+                })
 
     def test_result_gate_reads_utf8_logs_in_an_ascii_locale(self):
         gate = self.root / "tests/vm/test_result_gate.py"

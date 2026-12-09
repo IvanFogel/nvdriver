@@ -37,6 +37,9 @@ def main(argv=None):
     options = parser.parse_args(argv)
     R = Path(__file__).resolve().parents[2]
     O = R / "target/vm"
+    kernel = O / "edu-vmlinuz"
+    if not os.path.lexists(kernel):  # Images built before EDU had a dedicated kernel.
+        kernel = O / "vmlinuz"
     ram_mb = _parse_ram_mb(os.environ.get("NV_RS_VM_RAM_MB", "1024"))
     args = qemu_command() + [
         "-m", ram_mb,
@@ -48,7 +51,7 @@ def main(argv=None):
         "-no-reboot",
         "-nic", "none",
         "-device", "edu,addr=01.0,dma_mask=4294967295",
-        "-kernel", str(O / "vmlinuz"),
+        "-kernel", str(kernel),
         "-initrd", str(O / "initramfs.cpio.gz"),
         "-append", "console=ttyS0 rdinit=/init panic=-1 nokaslr ignore_loglevel",
     ]
@@ -58,7 +61,7 @@ def main(argv=None):
     suffix = "-iommu" if options.iommu else ""
     timeout = False
     validation_errors = []
-    required_inputs = (O / "vmlinuz", O / "initramfs.cpio.gz", R / "target/vm-module/nv_rs_edu_test.ko")
+    required_inputs = (kernel, O / "initramfs.cpio.gz", R / "target/vm-module/nv_rs_edu_test.ko")
     missing = [str(p.relative_to(R)) for p in required_inputs if not p.is_file()]
     if missing:
         out = ""

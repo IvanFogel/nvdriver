@@ -30,7 +30,8 @@ class ArchiveBuildTests(unittest.TestCase):
             artifact.write_text("synthetic fixture\n", encoding="utf-8")
 
         self.output = self.root / "target/vm/initramfs.cpio.gz"
-        self.kernel_output = self.output.with_name("vmlinuz")
+        self.kernel_output = self.output.with_name("edu-vmlinuz")
+        self.shared_kernel = self.output.with_name("vmlinuz")
         self.bin_dir = self.root / "bin"
         self.bin_dir.mkdir()
         self.stub("sudo", 'echo "unexpected sudo invocation" >&2\nexit 99')
@@ -41,7 +42,7 @@ class ArchiveBuildTests(unittest.TestCase):
         command.chmod(0o755)
 
     def build(self, kernel=None, **overrides):
-        env = dict(os.environ, BUSYBOX=str(self.root / "busybox"),
+        env = dict(os.environ, BUSYBOX=str(self.root / "busybox"), KERNEL_UNAME="",
                    NV_RS_VMLINUZ=str(kernel or self.root / "kernel"), PATH=f"{self.bin_dir}:/usr/bin:/bin")
         env.update(overrides)
         result = subprocess.run(["/bin/sh", str(self.script)], env=env,
@@ -50,17 +51,20 @@ class ArchiveBuildTests(unittest.TestCase):
         self.assertFalse(list(self.output.parent.glob(".initramfs.*")))
         return result
 
-    def test_archive_writer_failure_preserves_previous_kernel_and_archive(self):
-        for writer in ("cpio", "gzip"):
+    def test_publication_failure_preserves_previous_kernels_and_archive(self):
+        for writer in ("cpio", "gzip", "ln"):
             with self.subTest(writer=writer):
                 self.kernel_output.write_bytes(b"previous kernel")
+                self.shared_kernel.write_bytes(b"running kernel")
                 self.output.write_bytes(b"previous archive")
                 self.stub("cpio", 'cat >/dev/null\nprintf "new archive"')
-                self.stub(writer, 'cat >/dev/null\nprintf "partial archive"\nexit 1')
+                self.stub(writer, 'printf "partial output"\nexit 1')
                 result = self.build()
+                (self.bin_dir / writer).unlink()
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(self.output.read_bytes(), b"previous archive")
                 self.assertEqual(self.kernel_output.read_bytes(), b"previous kernel")
+                self.assertEqual(self.shared_kernel.read_bytes(), b"running kernel")
 
     def test_missing_or_empty_kernel_preserves_previous_kernel_and_archive(self):
         self.stub("cpio", 'cat >/dev/null\nprintf "new archive"')
@@ -68,19 +72,24 @@ class ArchiveBuildTests(unittest.TestCase):
         for name in ("missing", "empty"):
             with self.subTest(kernel=name):
                 self.kernel_output.write_bytes(b"previous kernel")
+                self.shared_kernel.write_bytes(b"running kernel")
                 self.output.write_bytes(b"previous archive")
                 result = self.build(self.root / name)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(self.output.read_bytes(), b"previous archive")
                 self.assertEqual(self.kernel_output.read_bytes(), b"previous kernel")
+                self.assertEqual(self.shared_kernel.read_bytes(), b"running kernel")
 
     def test_published_kernel_can_be_the_input(self):
-        self.kernel_output.write_bytes(b"reused kernel")
         self.stub("cpio", 'cat >/dev/null\nprintf "new archive"')
-        result = self.build(self.kernel_output)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.kernel_output.read_bytes(), b"reused kernel")
-        self.assertEqual(gzip.decompress(self.output.read_bytes()), b"new archive")
+        for path in (self.shared_kernel, self.kernel_output):
+            with self.subTest(path=path.name):
+                path.write_bytes(b"reused kernel")
+                result = self.build(path)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.kernel_output.read_bytes(), b"reused kernel")
+                self.assertEqual(self.shared_kernel.read_bytes(), b"reused kernel")
+                self.assertEqual(gzip.decompress(self.output.read_bytes()), b"new archive")
 
     def test_kernel_image_matches_the_selected_module_release(self):
         self.stub("uname", "echo nv-rs-host-fixture")
@@ -91,10 +100,22 @@ class ArchiveBuildTests(unittest.TestCase):
             with self.subTest(selected=selected):
                 result = self.build(KERNEL_UNAME=selected, NV_RS_VMLINUZ="")
                 self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.shared_kernel.exists(), not selected)
                 self.assertEqual(self.kernel_output.read_bytes(), expected)
-        result = self.build(KERNEL_UNAME="nv-rs-guest-fixture")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.kernel_output.read_bytes(), (self.root / "kernel").read_bytes())
+
+    def test_switching_module_releases_preserves_the_shared_running_kernel(self):
+        self.stub("uname", "echo nv-rs-host-fixture")
+        self.stub("cpio", 'cat >/dev/null\nprintf archive')
+        custom = self.root / "kernel"
+        for release, kernel, shared in (("", b"running kernel", b"running kernel"),
+                                        ("nv-rs-guest-fixture", b"alternate kernel", b"running kernel"),
+                                        ("nv-rs-host-fixture", b"rebuilt kernel", b"rebuilt kernel")):
+            with self.subTest(release=release):
+                custom.write_bytes(kernel)
+                result = self.build(custom, KERNEL_UNAME=release)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.shared_kernel.read_bytes(), shared)
+                self.assertEqual(self.kernel_output.read_bytes(), kernel)
 
     def test_find_failure_does_not_publish_either_boot_file(self):
         self.stub("find", "exit 1")
@@ -103,6 +124,7 @@ class ArchiveBuildTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse(self.output.exists())
         self.assertFalse(self.kernel_output.exists())
+        self.assertFalse(self.shared_kernel.exists())
 
     def test_successful_writer_publishes_compressed_output(self):
         self.stub("cpio", 'cat >/dev/null\nprintf "synthetic archive"')
@@ -227,6 +249,8 @@ class ArchiveBuildTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("another build_initramfs.sh", result.stderr)
         self.assertFalse(self.output.exists())
+        self.assertFalse(self.kernel_output.exists())
+        self.assertFalse(self.shared_kernel.exists())
         self.assertFalse((self.root / "target/vm/root/init").exists())
 
     def test_invalid_lock_wait_is_rejected_before_retrying(self):

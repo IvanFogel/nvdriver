@@ -161,20 +161,19 @@ cp "$ROOT/target/vm-module/rmapi_user_test" "$FS/rmapi_test"
 stage_elf_deps "$FS/rmapi_test" "$FS"
 
 stage=$(mktemp -d "$OUT/.initramfs.XXXXXXXX")
-trap 'rm -f "$stage/vmlinuz" "$stage/files" "$stage/archive" "$stage/archive.gz"; rmdir "$stage"' 0
+trap 'rm -f "$stage/vmlinuz" "$stage/legacy-vmlinuz" "$stage/files" "$stage/archive" "$stage/archive.gz"; rmdir "$stage"' 0
 
-# Match build_guest_test.sh's selected module release unless given an explicit image.
+# NV_RS_VMLINUZ supplies a custom image for build_guest_test.sh's selected module release.
+running_release=$(uname -r)
+release=${KERNEL_UNAME:-$running_release}
 if [ -n "${NV_RS_VMLINUZ:-}" ]; then
     cat "$NV_RS_VMLINUZ"
+elif [ -r "/usr/lib/modules/$release/vmlinuz" ]; then
+    cat "/usr/lib/modules/$release/vmlinuz"
+elif [ -r "/boot/vmlinuz-$release" ]; then
+    cat "/boot/vmlinuz-$release"
 else
-    release=${KERNEL_UNAME:-$(uname -r)}
-    if [ -r "/usr/lib/modules/$release/vmlinuz" ]; then
-        cat "/usr/lib/modules/$release/vmlinuz"
-    elif [ -r "/boot/vmlinuz-$release" ]; then
-        cat "/boot/vmlinuz-$release"
-    else
-        sudo -n cat "/boot/vmlinuz-$release"
-    fi
+    sudo -n cat "/boot/vmlinuz-$release"
 fi > "$stage/vmlinuz"
 if [ ! -s "$stage/vmlinuz" ]; then
     echo "error: empty kernel image" >&2
@@ -226,5 +225,10 @@ chmod +x "$FS/init"
     cpio --null -o -H newc < "$stage/files" > "$stage/archive"
 )
 gzip -n -1 < "$stage/archive" > "$stage/archive.gz"
-mv "$stage/vmlinuz" "$OUT/vmlinuz"
+# VFIO also reads vmlinuz and stages modules for the running kernel.
+if [ "$release" = "$running_release" ]; then
+    ln "$stage/vmlinuz" "$stage/legacy-vmlinuz"
+    mv "$stage/legacy-vmlinuz" "$OUT/vmlinuz"
+fi
+mv "$stage/vmlinuz" "$OUT/edu-vmlinuz"
 mv "$stage/archive.gz" "$OUT/initramfs.cpio.gz"

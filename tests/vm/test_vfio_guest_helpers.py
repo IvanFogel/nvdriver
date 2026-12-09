@@ -2,7 +2,6 @@
 """Offline unit tests for tools/vm/run_vfio_guest.py helpers."""
 from __future__ import annotations
 
-import errno
 import gzip
 import os
 import shutil
@@ -10,7 +9,6 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from contextlib import ExitStack
 from pathlib import Path
 from unittest import mock
 
@@ -18,163 +16,6 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools/vm"))
 
 import run_vfio_guest as vfio  # noqa: E402
-
-
-class TestVfioBoot(unittest.TestCase):
-    release = "6.17.1-vfio-fixture"
-
-    @staticmethod
-    def image(version, payload=b""):
-        header = bytearray(0x300)
-        header[0x202:0x206] = b"HdrS"
-        header[0x20e:0x210] = (0x100).to_bytes(2, "little")
-        return bytes(header) + version.encode() + b"\0" + payload
-
-    def setUp(self):
-        stack = ExitStack()
-        self.addCleanup(stack.close)
-        root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
-        self.cache = root / "target/vm/vmlinuz"
-        self.cache.parent.mkdir(parents=True)
-        (root / "reports").mkdir()
-        self.modules_image = root / "system-kernel"
-        self.boot_image = root / "boot-kernel"
-        self.output = root / "target/vm-vfio"
-        taint = root / "tainted"
-        taint.write_text("0")
-        paths = {f"/usr/lib/modules/{self.release}/vmlinuz": self.modules_image,
-                 f"/boot/vmlinuz-{self.release}": self.boot_image, "/proc/sys/kernel/tainted": taint}
-        self.argv = ["vfio", "--bdf", "0000:01:00.0", "--cmd", "first command"]
-        for patcher in (
-            mock.patch.object(vfio, "ROOT", root), mock.patch.object(vfio, "OUT", self.output),
-            mock.patch.object(vfio, "VMLINUZ", self.cache),
-            mock.patch.object(vfio, "Path", side_effect=lambda p: paths.get(str(p), Path(p))),
-            mock.patch.object(os, "uname", return_value=mock.Mock(release=self.release)),
-            mock.patch.dict(os.environ, KERNEL_UNAME="6.9.4-other", NV_RS_VMLINUZ=str(self.cache)),
-            mock.patch.object(sys, "argv", self.argv), mock.patch("builtins.print"),
-        ):
-            stack.enter_context(patcher)
-        self.bind = stack.enter_context(mock.patch.object(vfio, "ensure_vfio_bound"))
-        self.build = stack.enter_context(mock.patch.object(vfio, "build_initramfs"))
-        self.run = stack.enter_context(mock.patch.object(subprocess, "run"))
-        self.success = subprocess.CompletedProcess([], 0, "NV_RS_VFIO_RUN_END rc=0\nNV_RS_VFIO_RMMOD_OK\n", "")
-
-    def test_vfio_boots_a_private_image_matching_its_modules(self):
-        def bound(*args, **kwargs):
-            snapshots = [p.read_bytes() for p in self.output.rglob("vmlinuz")]
-            self.assertIn(expected, snapshots, "VFIO must stage the kernel before binding")
-            self.cache.write_bytes(self.image("6.9.4-other"))
-
-        def launch(cmd, **kwargs):
-            self.assertEqual(Path(cmd[cmd.index("-kernel") + 1]).read_bytes(), expected)
-            return self.success
-
-        self.bind.side_effect = bound
-        self.run.side_effect = launch
-        for cached in (self.release, "6.9.4-other"):
-            with self.subTest(cached=cached):
-                self.cache.write_bytes(self.image(cached, b"custom"))
-                self.modules_image.write_bytes(self.image(self.release, b"installed"))
-                expected = self.cache.read_bytes() if cached == self.release else self.modules_image.read_bytes()
-                self.assertEqual(vfio.main(), 0)
-        for bad in (self.image("6.9.4-other"), b"unidentifiable", b""):
-            with self.subTest(bad_image=bad[-16:]):
-                self.bind.reset_mock()
-                self.modules_image.write_bytes(bad)
-                with self.assertRaises(RuntimeError):
-                    vfio.main()
-                self.bind.assert_not_called()
-        expected = self.image(self.release, b"boot")
-        self.boot_image.write_bytes(expected)
-        for bad in (self.image("6.9.4-other"), b"unidentifiable", b""):
-            with self.subTest(boot_fallback=bad[-16:]):
-                self.modules_image.write_bytes(bad)
-                self.assertEqual(vfio.main(), 0)
-        self.modules_image.unlink()
-        self.assertEqual(vfio.main(), 0)
-
-    def test_overlapping_same_tag_runs_keep_their_own_boot_files(self):
-        def build(command, params, driver, folder, archive, *args):
-            archive.write_text(command)
-
-        def launch(cmd, **kwargs):
-            kernel = Path(cmd[cmd.index("-kernel") + 1])
-            initrd = Path(cmd[cmd.index("-initrd") + 1])
-            if runs:
-                self.assertNotEqual(kernel, runs[0][0])
-                self.assertNotEqual(initrd, runs[0][1])
-                runs.append((kernel, initrd))
-                self.assertEqual(kernel.read_bytes(), second)
-                self.assertEqual(initrd.read_text(), "second command")
-                if fail_second:
-                    raise OSError("second QEMU failed to start")
-                return self.success
-            runs.append((kernel, initrd))
-            self.cache.write_bytes(second)
-            with mock.patch.object(sys, "argv", self.argv[:-1] + ["second command"]):
-                if fail_second:
-                    with self.assertRaisesRegex(OSError, "second QEMU failed"):
-                        vfio.main()
-                else:
-                    self.assertEqual(vfio.main(), 0)
-            self.assertEqual(kernel.read_bytes(), first)
-            self.assertEqual(initrd.read_text(), "first command")
-            return self.success
-
-        self.build.side_effect = build
-        self.run.side_effect = launch
-        first = self.image(self.release, b"first custom boot")
-        second = self.image(self.release, b"second custom boot")
-        for fail_second in (False, True):
-            with self.subTest(fail_second=fail_second):
-                runs = []
-                self.cache.write_bytes(first)
-                self.assertEqual(vfio.main(), 0)
-                self.assertEqual(len(runs), 2)
-                self.assertFalse(any(path.exists() for run in runs for path in run))
-
-    def test_unreadable_modules_image_falls_back_to_boot(self):
-        self.modules_image.write_bytes(self.image(self.release, b"modules"))
-        expected = self.image(self.release, b"boot")
-        self.boot_image.write_bytes(expected)
-        path_open = Path.open
-
-        def open_file(path, *args, **kwargs):
-            if path == self.modules_image:
-                if denied:
-                    raise PermissionError("protected modules image")
-                reader = mock.MagicMock()
-                reader.read.side_effect = OSError(errno.EIO, "could not read kernel image")
-                return reader
-            return path_open(path, *args, **kwargs)
-
-        def run(cmd, **kwargs):
-            if cmd[:3] == ["sudo", "-n", "cat"]:
-                self.assertEqual(cmd[3], str(self.modules_image))
-                raise subprocess.CalledProcessError(1, cmd)
-            self.assertEqual(Path(cmd[cmd.index("-kernel") + 1]).read_bytes(), expected)
-            return self.success
-
-        self.run.side_effect = run
-        with mock.patch.object(Path, "open", open_file):
-            for denied in (False, True):
-                with self.subTest(permission_denied=denied):
-                    self.assertEqual(vfio.main(), 0)
-
-    def test_snapshot_write_failure_propagates_before_binding(self):
-        self.cache.write_bytes(self.image(self.release))
-        path_open = Path.open
-
-        def open_file(path, mode="r", *args, **kwargs):
-            if mode == "wb" and path.is_relative_to(self.output):
-                raise OSError(errno.ENOSPC, "cannot stage kernel")
-            return path_open(path, mode, *args, **kwargs)
-
-        with mock.patch.object(Path, "open", open_file), self.assertRaises(OSError) as exc:
-            vfio.main()
-        self.assertEqual(exc.exception.errno, errno.ENOSPC)
-        self.bind.assert_not_called()
-        self.run.assert_not_called()
 
 
 class TestVfioGuestHelpers(unittest.TestCase):
@@ -607,7 +448,7 @@ class BuildQemuCmdTests(unittest.TestCase):
             hole64_gb=64,
             root=Path("/repo"),
             extra_args=[],
-            vmlinuz=Path("/repo/target/vm-vfio/fixture/vmlinuz"),
+            vmlinuz=Path("/repo/target/vm/vmlinuz"),
             initramfs=Path("/repo/target/vm-vfio/initramfs.cpio.gz"),
         )
         kwargs.update(overrides)
@@ -638,7 +479,7 @@ class BuildQemuCmdTests(unittest.TestCase):
 
     def test_boot_artifacts_and_mounts_are_wired(self) -> None:
         joined = " ".join(self._cmd(["0000:01:00.0"]))
-        self.assertIn("-kernel /repo/target/vm-vfio/fixture/vmlinuz", joined)
+        self.assertIn("-kernel /repo/target/vm/vmlinuz", joined)
         self.assertIn("-initrd /repo/target/vm-vfio/initramfs.cpio.gz", joined)
         self.assertIn("console=ttyS0 rdinit=/init panic=-1 nokaslr pci=realloc", joined)
         self.assertIn("local,path=/repo,mount_tag=repo", joined)
