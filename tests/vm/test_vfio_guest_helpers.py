@@ -19,6 +19,67 @@ import run_vfio_guest as vfio  # noqa: E402
 
 
 class TestVfioGuestHelpers(unittest.TestCase):
+    def test_vfio_boots_a_private_image_matching_its_modules(self):
+        release = "6.17.1-vfio-fixture"
+
+        def image(version):
+            header = bytearray(0x300)
+            header[0x202:0x206] = b"HdrS"
+            header[0x20e:0x210] = (0x100).to_bytes(2, "little")
+            return bytes(header) + version.encode() + b"\0"
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            cache = root / "target/vm/vmlinuz"
+            cache.parent.mkdir(parents=True)
+            (root / "reports").mkdir()
+            installed = root / "system-kernel"
+            taint = root / "tainted"
+            taint.write_text("0")
+            paths = {f"/usr/lib/modules/{release}/vmlinuz": installed,
+                     f"/boot/vmlinuz-{release}": root / "boot-kernel",
+                     "/proc/sys/kernel/tainted": taint}
+            target = root / "target/vm-vfio"
+            private = target / "0000_01_00_0-rust/vmlinuz"
+
+            def bound(*args, **kwargs):
+                self.assertTrue(private.is_file(), "VFIO must stage the kernel before binding")
+                self.assertEqual(private.read_bytes(), expected)
+                # Another EDU build may publish a new image while VFIO runs.
+                cache.write_bytes(image("6.9.4-other"))
+
+            def launch(cmd, **kwargs):
+                self.assertEqual(Path(cmd[cmd.index("-kernel") + 1]).read_bytes(), expected)
+                return subprocess.CompletedProcess(cmd, 0, "NV_RS_VFIO_RUN_END rc=0\nNV_RS_VFIO_RMMOD_OK\n", "")
+            with (
+                mock.patch.object(vfio, "ROOT", root), mock.patch.object(vfio, "OUT", target),
+                mock.patch.object(vfio, "VMLINUZ", cache),
+                mock.patch.object(vfio, "Path", side_effect=lambda p: paths.get(str(p), Path(p))),
+                mock.patch.object(os, "uname", return_value=mock.Mock(release=release)),
+                mock.patch.dict(os.environ, KERNEL_UNAME="6.9.4-other", NV_RS_VMLINUZ=str(cache)),
+                mock.patch.object(sys, "argv", ["vfio", "--bdf", "0000:01:00.0"]),
+                mock.patch.object(vfio, "ensure_vfio_bound", side_effect=bound) as bind,
+                mock.patch.object(vfio, "build_initramfs"), mock.patch.object(subprocess, "run", side_effect=launch),
+                mock.patch("builtins.print"),
+            ):
+                for cached in (release, "6.9.4-other"):
+                    with self.subTest(cached=cached):
+                        cache.write_bytes(image(cached) + b"custom")
+                        installed.write_bytes(image(release) + b"installed")
+                        expected = cache.read_bytes() if cached == release else installed.read_bytes()
+                        self.assertEqual(vfio.main(), 0)
+                for bad in (image("6.9.4-other"), b"unidentifiable", b""):
+                    with self.subTest(bad_image=bad[-16:]):
+                        bind.reset_mock()
+                        installed.write_bytes(bad)
+                        with self.assertRaises(RuntimeError):
+                            vfio.main()
+                        bind.assert_not_called()
+                installed.unlink()
+                expected = image(release) + b"boot"
+                (root / "boot-kernel").write_bytes(expected)
+                self.assertEqual(vfio.main(), 0)
+
     def test_resolve_and_stage_uncompressed_and_gzip_kmods(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             kbase = Path(td) / "mods"
@@ -448,7 +509,7 @@ class BuildQemuCmdTests(unittest.TestCase):
             hole64_gb=64,
             root=Path("/repo"),
             extra_args=[],
-            vmlinuz=Path("/repo/target/vm/vmlinuz"),
+            vmlinuz=Path("/repo/target/vm-vfio/fixture/vmlinuz"),
             initramfs=Path("/repo/target/vm-vfio/initramfs.cpio.gz"),
         )
         kwargs.update(overrides)
@@ -479,7 +540,7 @@ class BuildQemuCmdTests(unittest.TestCase):
 
     def test_boot_artifacts_and_mounts_are_wired(self) -> None:
         joined = " ".join(self._cmd(["0000:01:00.0"]))
-        self.assertIn("-kernel /repo/target/vm/vmlinuz", joined)
+        self.assertIn("-kernel /repo/target/vm-vfio/fixture/vmlinuz", joined)
         self.assertIn("-initrd /repo/target/vm-vfio/initramfs.cpio.gz", joined)
         self.assertIn("console=ttyS0 rdinit=/init panic=-1 nokaslr pci=realloc", joined)
         self.assertIn("local,path=/repo,mount_tag=repo", joined)

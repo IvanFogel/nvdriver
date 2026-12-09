@@ -28,10 +28,12 @@ import time
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
+from run_vgpu_vkpeak import detect_kernel_release
+
 ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "target/vm-vfio"
 FS = OUT / "root"
-VMLINUZ = ROOT / "target/vm/vmlinuz"
+VMLINUZ = ROOT / "target/vm/vmlinuz"  # Optional EDU-built kernel candidate.
 INITRAMFS = OUT / "initramfs.cpio.gz"
 LOG_OUT = ROOT / "reports/vfio-guest-serial.log"
 REPORT_OUT = ROOT / "reports/vfio-guest-result.json"
@@ -583,6 +585,35 @@ def evaluate_clean_unload(driver: str, serial_log: str) -> bool:
     return True
 
 
+def stage_vfio_kernel(release: str, destination: Path) -> None:
+    """Snapshot an x86 boot image with the running kernel's embedded release."""
+    with tempfile.TemporaryDirectory(dir=destination.parent) as tmp:
+        image = Path(tmp) / "kernel"
+        # EDU can replace this cache, including with an explicit NV_RS_VMLINUZ.
+        # Check the copied bytes so a subsequent build cannot change what QEMU boots.
+        try:
+            shutil.copyfile(VMLINUZ, image)
+        except (FileNotFoundError, PermissionError):
+            pass
+        else:
+            if detect_kernel_release(image) == release:
+                image.replace(destination)
+                return
+
+        source = Path(f"/usr/lib/modules/{release}/vmlinuz")
+        if not source.is_file():
+            source = Path(f"/boot/vmlinuz-{release}")
+        try:
+            shutil.copyfile(source, image)
+        except PermissionError:
+            with image.open("wb") as stream:
+                subprocess.run(["sudo", "-n", "cat", str(source)], stdout=stream, check=True, timeout=60)
+        observed = detect_kernel_release(image)
+        if observed != release:
+            raise RuntimeError(f"Kernel image {source} has release {observed!r}, expected {release!r}")
+        image.replace(destination)
+
+
 def build_initramfs(guest_cmd: str, extra_modparams: str, driver: str, out_dir: Path, initramfs_path: Path, mount_block: str = "", stage_virtio: bool = False) -> None:
     fs = out_dir / "root"
     if fs.exists():
@@ -627,10 +658,6 @@ def build_initramfs(guest_cmd: str, extra_modparams: str, driver: str, out_dir: 
             kind, src = resolve_host_kmod_kind(kbase, rel, builtin_lines)
             if kind not in ("builtin", "missing") and src is not None:
                 stage_host_kmod(kind, src, fs / "kmods" / f"{mod_name}.ko")
-
-    if not VMLINUZ.exists():
-        VMLINUZ.parent.mkdir(parents=True, exist_ok=True)
-        sh(f"sudo -n cat /boot/vmlinuz-{kver} > {VMLINUZ}")
 
     kmod_insmod_lines = "\n".join(f"insmod /kmods/{name}" for name in staged_kmods)
 
@@ -1155,6 +1182,8 @@ def main() -> int:
         block_index += 1
     mount_block = "\n".join(mount_lines)
 
+    vmlinuz = out_dir / "vmlinuz"
+    stage_vfio_kernel(os.uname().release, vmlinuz)
     for bdf in bdfs:
         ensure_vfio_bound(bdf, force_unbind=args.force_unbind)
     build_initramfs(args.cmd, args.modparams, args.driver, out_dir, initramfs_path, mount_block, bool(args.extra_blk))
@@ -1167,7 +1196,7 @@ def main() -> int:
         hole64_gb=hole64_gb,
         root=ROOT,
         extra_args=extra_args,
-        vmlinuz=VMLINUZ,
+        vmlinuz=vmlinuz,
         initramfs=initramfs_path,
         rombar_off=args.rombar_off,
         romfile=args.romfile,
