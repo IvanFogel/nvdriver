@@ -133,7 +133,7 @@ def ensure_vkpeak(vkpeak_dir: Path, force_fetch: bool = False) -> Path:
     return vkpeak_bin
 
 
-def _extract_bzimage_release(kernel_path: Path) -> str | None:
+def extract_bzimage_release(kernel_path: Path) -> str | None:
     """Read Linux x86 bzImage setup header version string (first token = utsname.release)."""
     try:
         with kernel_path.open("rb") as f:
@@ -159,7 +159,7 @@ def _extract_bzimage_release(kernel_path: Path) -> str | None:
 
 def detect_kernel_release(kernel_path: Path, default_kver: str | None = None) -> str | None:
     """Resolve the kernel release for `kernel_path` so staged modules match the booted image."""
-    bz_rel = _extract_bzimage_release(kernel_path)
+    bz_rel = extract_bzimage_release(kernel_path)
     if bz_rel:
         return bz_rel
 
