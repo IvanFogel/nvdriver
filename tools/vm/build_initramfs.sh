@@ -163,16 +163,18 @@ stage_elf_deps "$FS/rmapi_test" "$FS"
 stage=$(mktemp -d "$OUT/.initramfs.XXXXXXXX")
 trap 'rm -f "$stage/vmlinuz" "$stage/files" "$stage/archive" "$stage/archive.gz"; rmdir "$stage"' 0
 
-# Kernel image: NV_RS_VMLINUZ if set, else the copy next to the modules (Arch family,
-# world-readable), else /boot/vmlinuz-<release> directly if readable, else via sudo.
+# Match build_guest_test.sh's selected module release unless given an explicit image.
 if [ -n "${NV_RS_VMLINUZ:-}" ]; then
     cat "$NV_RS_VMLINUZ"
-elif [ -r "/usr/lib/modules/$(uname -r)/vmlinuz" ]; then
-    cat "/usr/lib/modules/$(uname -r)/vmlinuz"
-elif [ -r "/boot/vmlinuz-$(uname -r)" ]; then
-    cat "/boot/vmlinuz-$(uname -r)"
 else
-    sudo -n cat "/boot/vmlinuz-$(uname -r)"
+    release=${KERNEL_UNAME:-$(uname -r)}
+    if [ -r "/usr/lib/modules/$release/vmlinuz" ]; then
+        cat "/usr/lib/modules/$release/vmlinuz"
+    elif [ -r "/boot/vmlinuz-$release" ]; then
+        cat "/boot/vmlinuz-$release"
+    else
+        sudo -n cat "/boot/vmlinuz-$release"
+    fi
 fi > "$stage/vmlinuz"
 if [ ! -s "$stage/vmlinuz" ]; then
     echo "error: empty kernel image" >&2

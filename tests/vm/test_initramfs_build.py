@@ -40,9 +40,10 @@ class ArchiveBuildTests(unittest.TestCase):
         command.write_text("#!/bin/sh\n" + body + "\n", encoding="utf-8")
         command.chmod(0o755)
 
-    def build(self, kernel=None):
+    def build(self, kernel=None, **overrides):
         env = dict(os.environ, BUSYBOX=str(self.root / "busybox"),
                    NV_RS_VMLINUZ=str(kernel or self.root / "kernel"), PATH=f"{self.bin_dir}:/usr/bin:/bin")
+        env.update(overrides)
         result = subprocess.run(["/bin/sh", str(self.script)], env=env,
                                 capture_output=True, text=True, check=False)
         self.assertNotIn("unexpected sudo invocation", result.stderr)
@@ -80,6 +81,20 @@ class ArchiveBuildTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.kernel_output.read_bytes(), b"reused kernel")
         self.assertEqual(gzip.decompress(self.output.read_bytes()), b"new archive")
+
+    def test_kernel_image_matches_the_selected_module_release(self):
+        self.stub("uname", "echo nv-rs-host-fixture")
+        self.stub("sudo", 'test "$1" = -n && test "$2" = cat || exit 99\nprintf %s "$3"')
+        self.stub("cpio", 'cat >/dev/null\nprintf archive')
+        for selected, expected in (("nv-rs-guest-fixture", b"/boot/vmlinuz-nv-rs-guest-fixture"),
+                                   ("", b"/boot/vmlinuz-nv-rs-host-fixture")):
+            with self.subTest(selected=selected):
+                result = self.build(KERNEL_UNAME=selected, NV_RS_VMLINUZ="")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.kernel_output.read_bytes(), expected)
+        result = self.build(KERNEL_UNAME="nv-rs-guest-fixture")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.kernel_output.read_bytes(), (self.root / "kernel").read_bytes())
 
     def test_find_failure_does_not_publish_either_boot_file(self):
         self.stub("find", "exit 1")
