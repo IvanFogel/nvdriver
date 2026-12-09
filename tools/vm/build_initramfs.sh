@@ -161,17 +161,25 @@ cp "$ROOT/target/vm-module/rmapi_user_test" "$FS/rmapi_test"
 stage_elf_deps "$FS/rmapi_test" "$FS"
 
 stage=$(mktemp -d "$OUT/.initramfs.XXXXXXXX")
-trap 'rm -f "$stage/vmlinuz" "$stage/legacy-vmlinuz" "$stage/files" "$stage/archive" "$stage/archive.gz"; rmdir "$stage"' 0
+trap 'rm -f "$stage/vmlinuz" "$stage/legacy-vmlinuz" "$stage/files" "$stage/archive" "$stage/archive.gz" "$stage/edu-archive.gz"; rmdir "$stage"' 0
+
+readable_kernel_image() {
+    for image in "${NV_RS_INITRAMFS_HOST_ROOT:-}/usr/lib/modules/$1/vmlinuz" "${NV_RS_INITRAMFS_HOST_ROOT:-}/boot/vmlinuz-$1"; do
+        if [ -f "$image" ] && [ -r "$image" ] && [ -s "$image" ]; then
+            printf '%s\n' "$image"
+            return 0
+        fi
+    done
+    return 1
+}
 
 # NV_RS_VMLINUZ supplies a custom image for build_guest_test.sh's selected module release.
 running_release=$(uname -r)
 release=${KERNEL_UNAME:-$running_release}
 if [ -n "${NV_RS_VMLINUZ:-}" ]; then
     cat "$NV_RS_VMLINUZ"
-elif [ -r "/usr/lib/modules/$release/vmlinuz" ]; then
-    cat "/usr/lib/modules/$release/vmlinuz"
-elif [ -r "/boot/vmlinuz-$release" ]; then
-    cat "/boot/vmlinuz-$release"
+elif image=$(readable_kernel_image "$release"); then
+    cat "$image"
 else
     sudo -n cat "/boot/vmlinuz-$release"
 fi > "$stage/vmlinuz"
@@ -225,10 +233,18 @@ chmod +x "$FS/init"
     cpio --null -o -H newc < "$stage/files" > "$stage/archive"
 )
 gzip -n -1 < "$stage/archive" > "$stage/archive.gz"
+# A legacy builder replaces initramfs.cpio.gz. Its inode then differs from this build's archive.
+ln "$stage/archive.gz" "$stage/edu-archive.gz"
 # VFIO also reads vmlinuz and stages modules for the running kernel.
 if [ "$release" = "$running_release" ]; then
     ln "$stage/vmlinuz" "$stage/legacy-vmlinuz"
     mv "$stage/legacy-vmlinuz" "$OUT/vmlinuz"
+elif [ ! -e "$OUT/vmlinuz" ] && [ ! -L "$OUT/vmlinuz" ] &&
+     image=$(readable_kernel_image "$running_release") &&
+     cat "$image" > "$stage/legacy-vmlinuz" && [ -s "$stage/legacy-vmlinuz" ]; then
+    # Seed a clean directory without replacing a cache created by another consumer.
+    ln "$stage/legacy-vmlinuz" "$OUT/vmlinuz" || [ -e "$OUT/vmlinuz" ] || [ -L "$OUT/vmlinuz" ]
 fi
 mv "$stage/vmlinuz" "$OUT/edu-vmlinuz"
+mv "$stage/edu-archive.gz" "$OUT/edu-initramfs.cpio.gz"
 mv "$stage/archive.gz" "$OUT/initramfs.cpio.gz"

@@ -117,6 +117,27 @@ class ArchiveBuildTests(unittest.TestCase):
                 self.assertEqual(self.shared_kernel.read_bytes(), shared)
                 self.assertEqual(self.kernel_output.read_bytes(), kernel)
 
+    def test_clean_alternate_build_seeds_the_shared_kernel_from_a_running_release_image(self):
+        self.stub("uname", "echo nv-rs-host-fixture")
+        host = self.root / "host"
+        env = dict(KERNEL_UNAME="nv-rs-guest-fixture", NV_RS_INITRAMFS_HOST_ROOT=str(host))
+        for name in ("usr/lib/modules/nv-rs-host-fixture/vmlinuz", "boot/vmlinuz-nv-rs-host-fixture"):
+            with self.subTest(installed=name):
+                installed = host / name
+                installed.parent.mkdir(parents=True, exist_ok=True)
+                installed.write_bytes(b"installed running kernel")
+                result = self.build(**env)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.kernel_output.read_bytes(), (self.root / "kernel").read_bytes())
+                self.assertEqual(self.shared_kernel.read_bytes(), installed.read_bytes())
+                self.shared_kernel.write_bytes(b"custom running kernel")
+                self.assertEqual(self.build(**env).returncode, 0)
+                self.assertEqual(self.shared_kernel.read_bytes(), b"custom running kernel")
+                installed.unlink()
+                self.shared_kernel.unlink()
+        self.assertEqual(self.build(**env).returncode, 0)
+        self.assertFalse(self.shared_kernel.exists())
+
     def test_find_failure_does_not_publish_either_boot_file(self):
         self.stub("find", "exit 1")
         self.stub("cpio", 'cat >/dev/null\nprintf "partial archive"')
@@ -131,6 +152,7 @@ class ArchiveBuildTests(unittest.TestCase):
         result = self.build()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(gzip.decompress(self.output.read_bytes()), b"synthetic archive")
+        self.assertTrue(self.output.samefile(self.output.with_name("edu-initramfs.cpio.gz")))
         self.assertEqual(self.kernel_output.read_bytes(), (self.root / "kernel").read_bytes())
         init = (self.root / "target/vm/root/init").read_text(encoding="utf-8")
         # a busybox without the poweroff applet (Void Linux) still powers the guest off instead of panicking
