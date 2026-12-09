@@ -484,6 +484,21 @@ fn synthesize_standard_timing(
 
 /// Exact CTA-861 Short Video Descriptor (VIC) timing lookup for common desktop/TV modes.
 fn cta_vic_timing(vic: u8, w_mm: u32, h_mm: u32) -> Option<NvkmsModeTiming> {
+    // CTA-861 1080i formats with alternating half-lines share the field raster.
+    let interlaced_1080 = |clock, sync_start, total| {
+        (
+            clock,
+            1920,
+            sync_start,
+            sync_start + 44,
+            total,
+            1080,
+            1084,
+            1094,
+            1125,
+            MODE_FLAG_PHSYNC | MODE_FLAG_PVSYNC | MODE_FLAG_INTERLACE,
+        )
+    };
     // CTA-861-G tables 1 and 2: all 2160p formats share a vertical raster,
     // an 88-pixel horizontal sync pulse, and positive sync polarity.
     let progressive_2160 = |clock, width, sync_start, total| {
@@ -538,6 +553,7 @@ fn cta_vic_timing(vic: u8, w_mm: u32, h_mm: u32) -> Option<NvkmsModeTiming> {
             750,
             MODE_FLAG_PHSYNC | MODE_FLAG_PVSYNC,
         ),
+        5 => interlaced_1080(74_250, 2008, 2200),
         16 => (
             148_500,
             1920,
@@ -562,6 +578,7 @@ fn cta_vic_timing(vic: u8, w_mm: u32, h_mm: u32) -> Option<NvkmsModeTiming> {
             750,
             MODE_FLAG_PHSYNC | MODE_FLAG_PVSYNC,
         ),
+        20 => interlaced_1080(74_250, 2448, 2640),
         31 => (
             148_500,
             1920,
@@ -598,6 +615,21 @@ fn cta_vic_timing(vic: u8, w_mm: u32, h_mm: u32) -> Option<NvkmsModeTiming> {
             1125,
             MODE_FLAG_PHSYNC | MODE_FLAG_PVSYNC,
         ),
+        // VIC 39 uses two equal 625-line fields and negative vertical sync.
+        39 => (
+            72_000,
+            1920,
+            1952,
+            2120,
+            2304,
+            1080,
+            1126,
+            1136,
+            1250,
+            MODE_FLAG_PHSYNC | MODE_FLAG_NVSYNC | MODE_FLAG_INTERLACE,
+        ),
+        40 => interlaced_1080(148_500, 2448, 2640),
+        46 => interlaced_1080(148_500, 2008, 2200),
         63 => (
             297_000,
             1920,
@@ -631,7 +663,9 @@ fn cta_vic_timing(vic: u8, w_mm: u32, h_mm: u32) -> Option<NvkmsModeTiming> {
     // A short descriptor selects the fractional field rate for the 24, 30,
     // 48, 60 and 120 Hz formats. VICs 1 through 3 already have a nominal
     // clock for 59.94 Hz. Keep integer-only formats such as 50 Hz unchanged.
-    let nominal_mhz = compute_refresh_mhz(pclk, ht, vt);
+    let interlaced = flags & MODE_FLAG_INTERLACE != 0;
+    let fields = if interlaced { 2 } else { 1 };
+    let nominal_mhz = compute_refresh_mhz(pclk * fields, ht, vt);
     let refresh_mhz = match nominal_mhz {
         24_000 => 23_976,
         30_000 => 29_970,
@@ -640,10 +674,13 @@ fn cta_vic_timing(vic: u8, w_mm: u32, h_mm: u32) -> Option<NvkmsModeTiming> {
         120_000 => 119_880,
         _ => nominal_mhz,
     };
-    // NVKMS rounds a progressive SVD's raster clock to the nearest 10 kHz.
-    // The reply carries the table rate even when the rounded clock differs.
-    let frame_pixels = u64::from(ht) * u64::from(vt);
-    let clock_10khz = (frame_pixels * u64::from(refresh_mhz) + 5_000_000) / 10_000_000;
+    // For interlaced SVDs the stock converter reports twice the integer field
+    // total. Its clock calculation includes one extra line across both fields,
+    // including for VIC 39. The reply retains the table's field rate.
+    let reported_vtotal = if interlaced { vt & !1 } else { vt };
+    let frame_pixels = u64::from(ht) * u64::from(reported_vtotal + u32::from(interlaced));
+    let divisor = 10_000_000 * u64::from(fields);
+    let clock_10khz = (frame_pixels * u64::from(refresh_mhz) + divisor / 2) / divisor;
     Some(NvkmsModeTiming {
         pixel_clock_khz: (clock_10khz * 10) as u32,
         hdisplay: hd,
@@ -653,7 +690,7 @@ fn cta_vic_timing(vic: u8, w_mm: u32, h_mm: u32) -> Option<NvkmsModeTiming> {
         vdisplay: vd,
         vsync_start: vss,
         vsync_end: vse,
-        vtotal: vt,
+        vtotal: reported_vtotal,
         flags,
         width_mm: w_mm,
         height_mm: h_mm,
@@ -1292,6 +1329,64 @@ mod tests {
             }
             assert_eq!(found, revision >= 3, "CTA revision {revision}");
         }
+    }
+
+    #[test]
+    fn cta_1080i_video_codes_report_the_wire_raster_and_field_rate() {
+        let mut base = established_edid([0; 3]);
+        base[126] = 1;
+        update_block_checksum(&mut base);
+        let mut ext = [0u8; 128];
+        ext[..10].copy_from_slice(&[2, 3, 10, 0, 0x45, 0x85, 20, 39, 40, 46]);
+        update_block_checksum(&mut ext);
+        let edid = [base, ext].concat();
+
+        let mut mode = NvkmsModeTiming::default();
+        let pos = MODE_FLAG_PHSYNC | MODE_FLAG_PVSYNC | MODE_FLAG_INTERLACE;
+        let neg_v = MODE_FLAG_PHSYNC | MODE_FLAG_NVSYNC | MODE_FLAG_INTERLACE;
+        // Stock mode-index replies for CTA VIC 5, 20, 39, 40 and 46.
+        let rows = [
+            (74_180, 59_940, [2008, 2052, 2200], [1084, 1094, 1124], pos),
+            (74_250, 50_000, [2448, 2492, 2640], [1084, 1094, 1124], pos),
+            (
+                72_060,
+                50_000,
+                [1952, 2120, 2304],
+                [1126, 1136, 1250],
+                neg_v,
+            ),
+            (
+                148_500,
+                100_000,
+                [2448, 2492, 2640],
+                [1084, 1094, 1124],
+                pos,
+            ),
+            (
+                148_350,
+                119_880,
+                [2008, 2052, 2200],
+                [1084, 1094, 1124],
+                pos,
+            ),
+        ];
+        for (i, (clock, rate, h, v, flags)) in rows.into_iter().enumerate() {
+            assert_eq!(validate_mode_index_from_edid(&edid, i as u32, &mut mode), 0);
+            assert_eq!((mode.hdisplay, mode.vdisplay), (1920, 1080));
+            assert_eq!((mode.pixel_clock_khz, mode.refresh_mhz), (clock, rate));
+            assert_eq!([mode.hsync_start, mode.hsync_end, mode.htotal], h);
+            assert_eq!([mode.vsync_start, mode.vsync_end, mode.vtotal], v);
+            assert_eq!(mode.flags, flags);
+            assert_eq!(mode.source, MODE_SOURCE_EDID);
+            assert!(validate_mode_timing(
+                &mode,
+                MAX_DISPLAY_WIDTH,
+                MAX_DISPLAY_HEIGHT,
+                MAX_PIXEL_CLOCK_KHZ
+            )
+            .is_ok());
+        }
+        assert_eq!(validate_mode_index_from_edid(&edid, 5, &mut mode), 1);
     }
 
     #[test]
