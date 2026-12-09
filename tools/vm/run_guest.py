@@ -83,11 +83,15 @@ def run_guest(R, O, options, build_busy=False):
     timeout = False
     validation_errors = []
     required_inputs = (kernel, initrd, R / "target/vm-module/nv_rs_edu_test.ko")
+    publishing = O / ".edu-publishing"
     if build_busy:
         validation_errors.append("EDU guest artifacts are being built")
+    elif publishing.is_file() and initrd.is_file() and publishing.samefile(initrd):
+        validation_errors.append("EDU publication was interrupted. Rebuild with tools/vm/build_initramfs.sh")
+    if validation_errors:
         required_inputs = ()
     missing = [str(p.relative_to(R)) for p in required_inputs if not p.is_file()]
-    if missing or build_busy:
+    if missing or validation_errors:
         out = ""
         code = None
         for rel in missing:

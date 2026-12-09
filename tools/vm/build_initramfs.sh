@@ -238,6 +238,15 @@ ln "$stage/archive.gz" "$stage/edu-archive.gz"
 # VFIO also reads vmlinuz and stages modules for the running kernel.
 if [ "$release" = "$running_release" ]; then
     ln "$stage/vmlinuz" "$stage/legacy-vmlinuz"
+fi
+# An interrupted rebuild may replace a kernel before committing its archive.
+# A retry keeps the old archive marked until this or a legacy builder replaces it.
+archive="$OUT/initramfs.cpio.gz"
+publishing="$OUT/.edu-publishing"
+if [ -f "$archive" ] && ! [ "$archive" -ef "$publishing" ]; then
+    ln -f "$archive" "$publishing"
+fi
+if [ -f "$stage/legacy-vmlinuz" ]; then
     mv "$stage/legacy-vmlinuz" "$OUT/vmlinuz"
 elif [ ! -e "$OUT/vmlinuz" ] && [ ! -L "$OUT/vmlinuz" ] &&
      image=$(readable_kernel_image "$running_release") &&
@@ -247,4 +256,5 @@ elif [ ! -e "$OUT/vmlinuz" ] && [ ! -L "$OUT/vmlinuz" ] &&
 fi
 mv "$stage/vmlinuz" "$OUT/edu-vmlinuz"
 mv "$stage/edu-archive.gz" "$OUT/edu-initramfs.cpio.gz"
-mv "$stage/archive.gz" "$OUT/initramfs.cpio.gz"
+mv "$stage/archive.gz" "$archive"
+rm -f "$publishing"

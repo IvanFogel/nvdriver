@@ -2,10 +2,12 @@
 
 import fcntl
 import gzip
+import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -79,6 +81,58 @@ class ArchiveBuildTests(unittest.TestCase):
                 self.assertEqual(self.output.read_bytes(), b"previous archive")
                 self.assertEqual(self.kernel_output.read_bytes(), b"previous kernel")
                 self.assertEqual(self.shared_kernel.read_bytes(), b"running kernel")
+
+    def test_interrupted_publication_rejects_launch_until_an_archive_is_committed(self):
+        runner = self.script.with_name("run_guest.py")
+        shutil.copyfile(SCRIPT.with_name("run_guest.py"), runner)
+        self.stub("uname", "echo host-fixture")
+        self.stub("cpio", "cat >/dev/null\ncat test.ko")
+        self.stub("mv", 'if [ "${2##*/}" = "${STOP_BEFORE:-}" ]; then exit 73; fi\nexec /bin/mv "$@"')
+        self.stub("qemu-system-x86_64", "exit 42")
+        self.shared_kernel.write_bytes(b"host kernel")
+        module = self.root / "target/vm-module/nv_rs_edu_test.ko"
+        image = self.root / "kernel"
+
+        def boot():
+            result = subprocess.run(
+                [sys.executable, runner], capture_output=True, timeout=5,
+                env={**os.environ, "PYTHONPATH": str(SCRIPT.parent), "PATH": str(self.bin_dir),
+                     "NV_RS_VM_ACCEL": "tcg"},
+            )
+            self.assertEqual(result.returncode, 1, result.stderr)
+            return json.loads(result.stdout)
+
+        for stop_before, retry in (("edu-initramfs.cpio.gz", False), ("initramfs.cpio.gz", True)):
+            with self.subTest(stop_before=stop_before):
+                image.write_bytes(b"kernel A")
+                module.write_bytes(b"module A")
+                self.assertEqual(self.build(KERNEL_UNAME="release-A").returncode, 0)
+                image.write_bytes(b"kernel B")
+                module.write_bytes(b"module B")
+                self.assertEqual(self.build(KERNEL_UNAME="release-B", STOP_BEFORE=stop_before).returncode, 73)
+                self.assertEqual(gzip.decompress(self.output.read_bytes()), b"module A")
+                report = boot()
+                self.assertIsNone(report["exit_code"], report["command"])
+                self.assertEqual(report["inputs"], {})
+                self.assertTrue(any("rebuild" in error.lower() for error in report["validation_errors"]))
+
+                if retry:
+                    self.assertEqual(self.build(KERNEL_UNAME="release-B").returncode, 0)
+                    self.assertFalse(self.output.with_name(".edu-publishing").exists())
+                    expected = self.kernel_output
+                else:
+                    # The legacy builder renames the shared kernel and then the conventional archive.
+                    staged = self.root / "staged"
+                    staged.write_bytes(b"kernel B")
+                    staged.replace(self.shared_kernel)
+                    staged.write_bytes(gzip.compress(b"module B"))
+                    staged.replace(self.output)
+                    expected = self.shared_kernel
+                report = boot()
+                self.assertEqual(report["exit_code"], 42)
+                self.assertEqual(report["command"][report["command"].index("-kernel") + 1], str(expected))
+                self.assertEqual(expected.read_bytes(), b"kernel B")
+                self.assertEqual(gzip.decompress(self.output.read_bytes()), b"module B")
 
     def test_published_kernel_can_be_the_input(self):
         self.stub("cpio", 'cat >/dev/null\nprintf "new archive"')
