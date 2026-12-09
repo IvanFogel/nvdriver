@@ -51,6 +51,7 @@
 //! Slice 6 adds the channel classes and their controls (`rmapi::channel`, hardware effects
 //! behind `channel::Engine`) and the event class (`rmapi::event`).
 use super::mem_mapper::{MemMapperNode, ObjectIdentities, MM_OBJ_ID_MISSING};
+use crate::gpu::{chip_arch::ArchFamily, cpu_rm_info};
 use crate::mmu::ramin::Aperture;
 use crate::resources::ResourceDescriptor;
 use crate::rmapi::channel::{self, Engine, MemoryInfo, PageDir, Resolver, SpaceInfo};
@@ -3656,34 +3657,41 @@ pub fn gpu_info_v2_with_pdi(pdi: u64, params: &mut [u8]) -> NvStatus {
     status::OK
 }
 
-fn bus_info_lookup(gpu_id: u32, idx: u32) -> Option<u32> {
+fn bus_info_lookup(gpu_id: u32, family: Option<ArchFamily>, idx: u32) -> Option<u32> {
     let domain = gpu_id >> 16;
     let bus = (gpu_id >> 8) & 0xff;
     let slot = gpu_id & 0xff;
     Some(match idx {
-        0x0 => 3,            // PCIe
-        0x2 => 0,            // CAPS
-        0x3 => 0x0445_4103,  // PCIE_GEN_INFO (Gen3 x16)
-        0x6 => 0x057a_3903,  // PCIE_GPU_LINK_CAPS
-        0x7 => 0x1103_0100,  // PCIE_GEN2_INFO
-        0xb => 5,            // PCIE_GPU_LINK_AER
+        0x0 => 3,           // PCIe
+        0x2 => 0,           // CAPS
+        0x3 => 0x0445_4103, // PCIE_GPU_LINK_CAPS
+        0x6 => 0x057a_3903, // PCIE_DOWNSTREAM_LINK_CAPS
+        0x7 => 0x1103_0100, // PCIE_GPU_LINK_CTRL_STATUS
+        cpu_rm_info::BUS_INFO_INDEX_COHERENT_DMA_FLAGS
+        | cpu_rm_info::BUS_INFO_INDEX_NONCOHERENT_DMA_FLAGS => {
+            return cpu_rm_info::bus_info(idx, cpu_rm_info::LinkCaps::default());
+        }
         0xf => bus,          // BUS_NUMBER
         0x10 => slot,        // DEVICE_NUMBER
         0x2c => domain,      // DOMAIN_NUMBER
-        0x2d => 0x0022_2000, // PCIE_LINK_WIDTH / SPEED
-        _ => return None,
+        0x2d => 0x0022_2000, // PCIE_GEN_INFO
+        _ => return cpu_rm_info::bus_gart_info(idx, family),
     })
 }
 
 /// 0x20801823 `NV2080_CTRL_CMD_BUS_GET_INFO_V2` (`_nv057427rm` -> `_nv029319rm` [D], 420 bytes).
 pub fn bus_info_v2(gpu_id: u32, params: &mut [u8]) -> NvStatus {
+    bus_info_v2_for_family(gpu_id, None, params)
+}
+
+fn bus_info_v2_for_family(gpu_id: u32, family: Option<ArchFamily>, params: &mut [u8]) -> NvStatus {
     let count = get(params, 0) as usize;
     if count == 0 || count > 0x33 {
         return status::INVALID_ARGUMENT;
     }
     for i in 0..count {
         let idx = get(params, 4 + 8 * i);
-        let Some(val) = bus_info_lookup(gpu_id, idx) else {
+        let Some(val) = bus_info_lookup(gpu_id, family, idx) else {
             return status::INVALID_ARGUMENT;
         };
         put(params, 8 + 8 * i, val);
@@ -3703,6 +3711,16 @@ fn legacy_caps_table<'a>(params: &[u8], nested: &'a mut [u8], size: usize) -> Op
 /// `count * 8` nested list of `(index, data)` pairs).
 #[inline(never)]
 pub fn bus_info_v1(gpu_id: u32, params: &[u8], nested: &mut [u8]) -> NvStatus {
+    bus_info_v1_for_family(gpu_id, None, params, nested)
+}
+
+#[inline(never)]
+fn bus_info_v1_for_family(
+    gpu_id: u32,
+    family: Option<ArchFamily>,
+    params: &[u8],
+    nested: &mut [u8],
+) -> NvStatus {
     if params.len() < 16 {
         return status::INVALID_PARAM_STRUCT;
     }
@@ -3713,7 +3731,7 @@ pub fn bus_info_v1(gpu_id: u32, params: &[u8], nested: &mut [u8]) -> NvStatus {
     }
     for i in 0..count {
         let idx = get(nested, 8 * i);
-        let Some(val) = bus_info_lookup(gpu_id, idx) else {
+        let Some(val) = bus_info_lookup(gpu_id, family, idx) else {
             return status::NOT_SUPPORTED;
         };
         put(nested, 8 * i + 4, val);
@@ -10556,8 +10574,14 @@ impl<const N: usize, A: RmAlloc> Objects for Bound<'_, N, A> {
                 };
                 gpu_info_v2_with_pdi(pdi, params)
             }
-            CMD_BUS_INFO => bus_info_v1(entry.gpu_id, params, self.nested),
-            CMD_BUS_INFO_V2 => bus_info_v2(entry.gpu_id, params),
+            CMD_BUS_INFO | CMD_BUS_INFO_V2 => {
+                let family = ArchFamily::from_boot42_arch(gpu.arch()[0] >> 4);
+                if method.id == CMD_BUS_INFO_V2 {
+                    bus_info_v2_for_family(entry.gpu_id, family, params)
+                } else {
+                    bus_info_v1_for_family(entry.gpu_id, family, params, self.nested)
+                }
+            }
             CMD_BIOS_INFO => crate::rmapi::nvml_ctrl::bios_info_v1_with_version(
                 gpu.bios_version,
                 gpu.bios_oem_version,
