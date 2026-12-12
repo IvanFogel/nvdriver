@@ -167,11 +167,14 @@ class TestLlamaAndPerfBench(unittest.TestCase):
             model.touch()
             cuda = "load_tensors:        CUDA2 model buffer size =   68.25 MiB"
             offload = "load_tensors: offloaded 25/25 layers to GPU"
+            verbose = "\n".join(f"load_tensors: layer {i} assigned to device CUDA2" for i in range(25))
+            empty = "load_tensors: CUDA0 model buffer size = 0.00 MiB"
             for log, expected in (
                 ("ggml_cuda_init: found 0 CUDA devices", False),
                 ("load_tensors: offloaded 0/25 layers to GPU\n" + cuda, False),
                 (offload + "\nload_tensors: CUDA_Host model buffer size = 68.25 MiB", False),
                 (offload + "\nload_tensors: CUDA2 model buffer size = 0.00 MiB", False),
+                ("\n".join((verbose, empty, offload, cuda)), True),
                 (offload + "\n" + cuda, True),
             ):
                 with self.subTest(log=log):
@@ -186,7 +189,12 @@ class TestLlamaAndPerfBench(unittest.TestCase):
                           mock.patch("builtins.print") as output):
                         rc = mod.main()
                     self.assertEqual(rc, 0 if expected else 1)
-                    self.assertIs(json.loads(output.call_args.args[0])["passed"], expected)
+                    payload = json.loads(output.call_args.args[0])
+                    self.assertIs(payload["passed"], expected)
+                    self.assertLessEqual(len(payload["cuda_devices"]), 10)
+                    if expected:
+                        self.assertIn(offload, payload["cuda_devices"])
+                        self.assertIn(cuda, payload["cuda_devices"])
 
     def test_llama_parity_requires_selected_vulkan_device_offload(self):
         mod = _load_tool("llama_cpp_parity")
