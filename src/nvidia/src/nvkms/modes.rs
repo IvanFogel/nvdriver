@@ -1135,7 +1135,6 @@ impl EdidTimings<'_> {
                 count += 1;
                 if count - 1 == target {
                     *out = mode;
-                    out.source = MODE_SOURCE_EDID;
                     return true;
                 }
                 false
@@ -1153,9 +1152,16 @@ impl EdidTimings<'_> {
     // video code always decodes to the same timing for this monitor.
     // Keep the extension parser's scratch space out of select's 48-entry key array frame.
     #[inline(never)]
-    fn visit(&self, mut offer: impl FnMut(NvkmsModeTiming) -> bool) -> bool {
+    fn visit(&self, mut emit: impl FnMut(NvkmsModeTiming) -> bool) -> bool {
         #[cfg(test)]
         tests::TIMING_VISITS.set(tests::TIMING_VISITS.get() + 1);
+        let mut ordinary = false;
+        let mut offer = |mut mode: NvkmsModeTiming| {
+            ordinary = true;
+            // Established timings may reuse a VESA raster from FALLBACK_MODES.
+            mode.source = MODE_SOURCE_EDID;
+            emit(mode)
+        };
         let edid = self.base;
         // E-EDID 1.4 Table 3.12: a single nonzero byte encodes an aspect ratio.
         let (w_mm, h_mm) = match (edid[21], edid[22]) {
@@ -1309,10 +1315,16 @@ impl EdidTimings<'_> {
                     mode.pixel_clock_khz = 297_000;
                     mode.refresh_mhz = 24_000;
                 }
-                if offer(mode) {
+                if emit(mode) {
                     return true;
                 }
             }
+        }
+        // Command 7 checks frequency limits after selecting by index. If the
+        // new vendor codes are the only EDID modes, keep the old fallback
+        // list reachable for callers that cannot use 24–30 Hz.
+        if !ordinary && hdmi.iter().any(|codes| codes[0] != 0) {
+            return FALLBACK_MODES.iter().copied().any(emit);
         }
         false
     }
@@ -2200,7 +2212,29 @@ mod tests {
                 (MODE_SOURCE_EDID, 0, [0; 2])
             );
         }
-        assert_eq!(validate_mode_index_from_edid(&edid, 4, &mut mode), 1);
+        // A 60 Hz-only validation request rejects all four vendor modes.
+        // Its previous VESA choices must still be reachable after them.
+        for (i, fallback) in FALLBACK_MODES.iter().enumerate() {
+            assert_eq!(
+                validate_mode_index_from_edid(&edid, 4 + i as u32, &mut mode),
+                0
+            );
+            assert_eq!(&mode, fallback);
+        }
+        assert_eq!(validate_mode_index_from_edid(&edid, 9, &mut mode), 1);
+    }
+
+    #[test]
+    fn hdmi_vendor_codes_do_not_add_fallbacks_to_an_ordinary_mode_list() {
+        let data = [0x6b, 3, 0x0c, 0, 0x10, 0, 0, 0x3c, 0x20, 0, 0x20, 1];
+        // Established 640x480 at 60 Hz also uses a raster from FALLBACK_MODES.
+        let edid = with_cta_data(established_edid([0x20, 0, 0]).to_vec(), &data);
+        let mut mode = NvkmsModeTiming::default();
+        for (index, width) in [(0, 640), (1, 3840)] {
+            assert_eq!(validate_mode_index_from_edid(&edid, index, &mut mode), 0);
+            assert_eq!((mode.hdisplay, mode.source), (width, MODE_SOURCE_EDID));
+        }
+        assert_eq!(validate_mode_index_from_edid(&edid, 2, &mut mode), 1);
     }
 
     #[test]
@@ -2262,7 +2296,8 @@ mod tests {
         let edid = with_cta_data(base.to_vec(), &valid);
         assert_eq!(validate_mode_index_from_edid(&edid, 0, &mut mode), 0);
         assert_eq!((mode.hdisplay, mode.refresh_mhz), (3840, 23_976));
-        assert_eq!(validate_mode_index_from_edid(&edid, 1, &mut mode), 1);
+        assert_eq!(validate_mode_index_from_edid(&edid, 1, &mut mode), 0);
+        assert_eq!(mode, FALLBACK_MODES[0]);
         for (byte, value) in [
             (0, 0x70),  // Vendor block extends past the start of the DTDs.
             (1, 0x04),  // Unrelated OUI.
