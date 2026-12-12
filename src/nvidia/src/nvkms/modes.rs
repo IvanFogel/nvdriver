@@ -190,7 +190,13 @@ const ESTABLISHED_DMT: [(u16, NvkmsModeTiming); 12] = {
         (0x0008, FALLBACK_MODES[2]), // DMT 10h
         (0x0100, FALLBACK_MODES[3]), // DMT 09h
         (0x2000, FALLBACK_MODES[4]), // DMT 04h
-        (0x0800, edid_raster(31_500, [640, 664, 704, 832], [480, 489, 492, 520], NEG)),
+        // 580.178.04 _nv000614kms excludes the eight-pixel/line borders
+        // from the sync positions. _nv003336kms keeps the established
+        // table's 72 Hz rate instead of recomputing it from the clock.
+        (0x0800, NvkmsModeTiming {
+            refresh_mhz: 72_000,
+            ..standard_dmt(640, 480, 72).unwrap()
+        }),
         (0x0400, edid_raster(31_500, [640, 656, 720, 840], [480, 481, 484, 500], NEG)),
         (0x0200, edid_raster(36_000, [800, 824, 896, 1024], [600, 601, 603, 625], POS)),
         (0x0080, edid_raster(50_000, [800, 856, 976, 1040], [600, 637, 643, 666], POS)),
@@ -366,7 +372,7 @@ pub fn parse_dtd(
 
 /// Match VESA DMT 1.0 Rev. 13 by resolution and nominal rate, including the
 /// reduced-blanking 120 Hz DMTs that have no assigned two-byte timing ID.
-fn standard_dmt(hdisplay: u32, vdisplay: u32, refresh_hz: u32) -> Option<NvkmsModeTiming> {
+const fn standard_dmt(hdisplay: u32, vdisplay: u32, refresh_hz: u32) -> Option<NvkmsModeTiming> {
     const PP: u32 = MODE_FLAG_PHSYNC | MODE_FLAG_PVSYNC;
     const NN: u32 = MODE_FLAG_NHSYNC | MODE_FLAG_NVSYNC;
     const NP: u32 = MODE_FLAG_NHSYNC | MODE_FLAG_PVSYNC;
@@ -2236,6 +2242,26 @@ mod tests {
             );
         }
         assert_eq!(validate_mode_index_from_edid(&edid, 2, &mut mode), 1);
+    }
+
+    #[test]
+    fn established_vga_72_keeps_its_rate_alongside_the_standard_timing() {
+        let mut edid = established_edid([0x08, 0, 0]);
+        edid[38..40].copy_from_slice(&[0x31, 0x4c]); // Also request 640x480 at 72 Hz via DMT.
+        update_block_checksum(&mut edid);
+
+        let mut standard = NvkmsModeTiming::default();
+        let mut established = NvkmsModeTiming::default();
+        assert_eq!(validate_mode_index_from_edid(&edid, 0, &mut standard), 0);
+        assert_eq!(validate_mode_index_from_edid(&edid, 1, &mut established), 0);
+        assert_eq!(standard.refresh_mhz, 72_809);
+        assert_eq!(established.refresh_mhz, 72_000);
+        // Both replies have the same raster, including the border-free sync positions.
+        assert_eq!([established.hsync_start, established.hsync_end], [656, 696]);
+        assert_eq!([established.vsync_start, established.vsync_end], [481, 484]);
+        established.refresh_mhz = standard.refresh_mhz;
+        assert_eq!(established, standard);
+        assert_eq!(validate_mode_index_from_edid(&edid, 2, &mut established), 1);
     }
 
     #[test]
