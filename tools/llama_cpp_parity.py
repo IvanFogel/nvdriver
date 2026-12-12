@@ -86,10 +86,11 @@ def main() -> int:
         "-no-cnv",
         "--no-display-prompt",
         "--simple-io",
+        # Both backends need loader diagnostics hidden at default verbosity.
+        "--verbose",
     ]
     if vulkan_device is not None:
-        # Some builds hide model allocation logs at their default verbosity.
-        cmd.extend(["--verbose", "--device", vulkan_device])
+        cmd.extend(["--device", vulkan_device])
     try:
         proc = subprocess.run(cmd, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=180)
     except subprocess.TimeoutExpired as exc:

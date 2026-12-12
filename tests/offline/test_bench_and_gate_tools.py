@@ -175,10 +175,14 @@ class TestLlamaAndPerfBench(unittest.TestCase):
                 (offload + "\n" + cuda, True),
             ):
                 with self.subTest(log=log):
-                    result = subprocess.CompletedProcess([], 0, "A complete deterministic answer.", log)
+                    def complete(cmd, *, loader_log=log, **kwargs):
+                        # Recent builds suppress loader diagnostics by default.
+                        stderr = loader_log if "--verbose" in cmd else "common_perf_print: graphs reused = 62"
+                        return subprocess.CompletedProcess(cmd, 0, "A complete deterministic answer.", stderr)
+
                     with (mock.patch.dict(os.environ, {}, clear=True),
                           mock.patch.object(mod, "resolve_llama_paths", return_value=(binary, model, "")),
-                          mock.patch.object(mod.subprocess, "run", return_value=result),
+                          mock.patch.object(mod.subprocess, "run", side_effect=complete),
                           mock.patch("builtins.print") as output):
                         rc = mod.main()
                     self.assertEqual(rc, 0 if expected else 1)
@@ -209,6 +213,7 @@ class TestLlamaAndPerfBench(unittest.TestCase):
                           mock.patch("builtins.print") as output):
                         rc = mod.main()
                     self.assertEqual(run.call_args.args[0][-2:], ["--device", "Vulkan1"])
+                    self.assertEqual(run.call_args.args[0].count("--verbose"), 1)
                     self.assertEqual(rc, 0 if expected else 1)
                     payload = json.loads(output.call_args.args[0])
                     self.assertIs(payload["passed"], expected)
