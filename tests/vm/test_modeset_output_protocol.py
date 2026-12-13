@@ -41,11 +41,15 @@ int main(void) {
             assert(dp_calls == (i >= 3) && hdmi_calls == 0 && frl_calls == 0);
         }
     }
-    protocol = 1; dp_calls = hdmi_calls = frl_calls = 0;
-    assert(setup_link(NV_RS_KMS_CONN_HDMI, 148500000));
-    assert(hdmi_calls == 1 && frl_calls == 0 && dp_calls == 0);
-    assert(setup_link(NV_RS_KMS_CONN_HDMI, 800000000));
-    assert(hdmi_calls == 2 && frl_calls == 1 && dp_calls == 0);
+    const struct { u64 tmds_hz; u32 frl; } hdmi[] = {
+        {148500000, 0}, {600000000, 0}, {600000001, 1}, {800000000, 1},
+    };
+    protocol = 1;
+    for (u32 i = 0; i < sizeof(hdmi) / sizeof(hdmi[0]); i++) {
+        dp_calls = hdmi_calls = frl_calls = 0;
+        assert(setup_link(NV_RS_KMS_CONN_HDMI, hdmi[i].tmds_hz));
+        assert(hdmi_calls == 1 && frl_calls == hdmi[i].frl && dp_calls == 0);
+    }
     assert(setup_link(NV_RS_KMS_CONN_DVI, 148500000) && dp_calls == 0);
     dp_ok = false;
     protocol = 8;
