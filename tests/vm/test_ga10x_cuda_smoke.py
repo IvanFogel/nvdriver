@@ -60,8 +60,8 @@ class VectorSmokeTests(unittest.TestCase):
         self.assertIn("VEC_ADD_D2D_EVENT: OK elapsed_ms=0.250", self.run_vector())
         self.assertIn("VEC_ADD_D2D_EVENT: OK elapsed_ms=0.000", self.run_vector(elapsed=0.0))
 
-    def test_corruption_between_sampled_words(self):
-        for index, value in ((32768, -1), (8192, float("nan")), (65534, float("inf"))):
+    def test_corruption_at_vector_endpoints_and_interior(self):
+        for index, value in ((0, -1), (8192, float("nan")), (32768, -1), (65534, float("inf")), (65535, -1)):
             with self.subTest(index=index), self.assertRaisesRegex(RuntimeError, f"vec_add mismatch at {index}:"):
                 self.run_vector(corrupt=(index, value))
 
