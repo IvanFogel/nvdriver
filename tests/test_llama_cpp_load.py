@@ -63,7 +63,7 @@ class ModelLoadTests(unittest.TestCase):
 import os, sys
 from pathlib import Path
 if '--help' in sys.argv:
-    print('--no-warmup --perf ' + {help_flags!r})
+    print('--no-warmup --perf ' + {help_flags!r}, os.getenv('FIXTURE_EXTRA_HELP', ''))
     if 'FIXTURE_CHANGE_DURING_HELP' in os.environ:
         Path(os.environ['FIXTURE_CHANGE_DURING_HELP']).write_bytes(b'changed model')
     sys.exit(0)
@@ -287,6 +287,19 @@ if os.environ.get('FIXTURE_EOS'):
         self.assertTrue(third["passed"], third)
         self.assertEqual(third["prompt_cache"], "created")
         self.assertEqual(len(list(cache.glob("*.cache"))), 2)
+
+    def test_prompt_cache_tracks_runtime_verbosity_support(self):
+        self.mock_runtime()
+        prompt = self.root / "prompt.txt"
+        prompt.write_text("one prompt")
+        args = ("--run", "--prompt-file", str(prompt), "--prompt-cache-dir", str(self.root / "cache"))
+        # Keep the binary identity fixed while changing its advertised options.
+        for flag, expected in (("--verbosity-thold", "created"), ("--verbosity", "created"),
+                               ("--verbosity", "provided"), ("--verbosity-thold", "provided")):
+            with self.subTest(flag=flag, expected=expected):
+                result = self.invoke(*args, env=dict(os.environ, FIXTURE_EXTRA_HELP=flag))
+                self.assertEqual(result.returncode, 0, result.stdout)
+                self.assertEqual(json.loads(result.stdout)["prompt_cache"], expected)
 
     def test_prompt_cache_invalidates_when_a_runtime_library_changes(self):
         self.mock_runtime()
