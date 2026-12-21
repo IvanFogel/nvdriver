@@ -2531,6 +2531,7 @@ static void wake_up_all(int *wq) {{ (void)wq; }}
 static void atomic_set(int *v, int val) {{ *v = val; }}
 static void nv_rs_modeset_unregister_irq_callback(u32 slot) {{ (void)slot; }}
 static void cancel_delayed_work_sync(int *w) {{ (void)w; }}
+#define kms_virtual_timer_fini(hs) ((void)(hs))
 static void kms_cancel_vblank_waiters(struct nv_rs_kms_device *d, void *f, u32 h, bool a) {{
     (void)d; (void)f; (void)h; (void)a;
 }}
@@ -3213,6 +3214,7 @@ static void atomic_set(int *v, int x) {{ *v = x; }}
 static void atomic64_set(int *v, int x) {{ *v = x; }}
 static u64 atomic64_inc_return(atomic_uint_fast64_t *v) {{ return (u64)atomic_fetch_add(v, 1) + 1ULL; }}
 #define INIT_DELAYED_WORK(w, fn) ((void)(w), (void)(fn))
+#define kms_virtual_timer_init(hs) ((void)(hs))
 #define kms_vblank_work_fn NULL
 #define kms_hotplug_irq_trampoline NULL
 #define kms_vblank_irq_trampoline NULL
@@ -3229,6 +3231,7 @@ static void kms_init_rm_display_session(struct nv_rs_kms_device *d) {{
 static int nv_rs_modeset_register_irq_callback(int t, u32 g, u32 h, int z, unsigned long f, unsigned long a) {{ (void)t;(void)g;(void)h;(void)z;(void)f;(void)a; return -1; }}
 static void nv_rs_modeset_unregister_irq_callback(u32 s) {{ (void)s; }}
 static void cancel_delayed_work_sync(int *w) {{ (void)w; }}
+#define kms_virtual_timer_fini(hs) ((void)(hs))
 static void kms_cancel_vblank_waiters(struct nv_rs_kms_device *d, void *f, u32 h, bool a) {{ (void)d;(void)f;(void)h;(void)a; }}
 static void kms_free_memory_entry(struct nv_rs_kms_device *d, struct nv_rs_kms_mem_entry *e) {{ (void)d;(void)e; }}
 static void nv_rs_modeset_dma_free(struct nv_rs_modeset_dma_buf *b) {{ b->os_handle = NULL; }}
