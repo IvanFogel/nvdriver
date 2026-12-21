@@ -101,8 +101,27 @@ int main(void)
     near.caps = near.link = ~0U;
     info = probe(&gpu, &root);
     assert(!info.upstream_l1_supported && !info.upstream_ltr_supported);
-    info = probe(&gpu, NULL);
-    assert(!info.behind_bridge && !info.upstream_ltr_supported);
+    /* R580 _nv049075rm +0x380. Model a real immediate link ending
+     * without a root port, then add a distinct root above it. Only the
+     * latter topology gets the GPU-specific ASPM disable flags. */
+    near.error = 0;
+    near.caps = PCI_EXP_DEVCAP2_LTR;
+    for (unsigned bits = 0; bits < 4; ++bits) {
+        near.link = bits << 10;
+        near.parent = NULL;
+        info = probe(&gpu, NULL);
+        assert(info.upstream_address_valid && !info.behind_bridge);
+        assert(info.upstream_l1_supported == !!(bits & 2));
+        assert(!info.upstream_l0s_unsupported && !info.upstream_l1_unsupported);
+        assert(!info.upstream_ltr_supported);
+        near.parent = &root;
+        info = probe(&gpu, &root);
+        assert(info.upstream_address_valid && info.behind_bridge);
+        assert(info.upstream_l1_supported == !!(bits & 2));
+        assert(info.upstream_l0s_unsupported == !(bits & 1));
+        assert(info.upstream_l1_unsupported == !(bits & 2));
+        assert(info.upstream_ltr_supported);
+    }
     gpu.parent = NULL;
     assert(!probe(&gpu, NULL).upstream_address_valid);
 

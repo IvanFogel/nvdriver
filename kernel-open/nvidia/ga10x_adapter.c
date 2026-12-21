@@ -486,16 +486,21 @@ static void nv_rs_ga10x_upstream_ports(struct pci_dev *pdev, struct pci_dev *rp,
         return;
 
     out->upstream_address_valid = 1;
-    out->behind_bridge = rp && port != rp;
     if (pcie_capability_read_dword(port, PCI_EXP_LNKCAP, &link) || link == ~0U)
         link = 0;
     out->upstream_l1_supported = !!(link & PCI_EXP_LNKCAP_ASPM_L1);
+
+    /* A PCIe-to-PCI bridge can leave the root unknown. R580 _nv049075rm
+     * +0x380 needs two valid, distinct port addresses before setting the
+     * GPU bridge and ASPM disable flags. The link's own L1 bit above is
+     * independent (_nv019462rm). See chipset_pcie.c:1218-1236,1312-1356. */
+    if (!rp)
+        return;
+    out->behind_bridge = port != rp;
     if (out->behind_bridge) {
         out->upstream_l0s_unsupported = !(link & PCI_EXP_LNKCAP_ASPM_L0S);
         out->upstream_l1_unsupported = !out->upstream_l1_supported;
     }
-    if (!rp)
-        return;
 
     for (; port; port = pci_upstream_bridge(port)) {
         u32 caps;
