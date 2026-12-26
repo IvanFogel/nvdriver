@@ -227,12 +227,24 @@ run_vaapi_probe() {
 }
 
 run_hda_eld_probe() {
-    local f
-    for f in "${ASOUND_PROC_ROOT:-/proc/asound}"/card*/eld#*; do
+    local gpu audio f card device eld
+    # Match the selected DRM function to its sibling HDA controller.
+    # ALSA card numbers have no relationship to DRM card numbers.
+    [ -n "${NV_DRM_CARD:-}" ] || return 1
+    gpu="$(realpath -e -- "${DRM_SYSFS_ROOT}/${NV_DRM_CARD}/device")" || return 1
+    [[ ${gpu##*/} =~ ^[[:xdigit:]]{4}:[[:xdigit:]]{2}:[[:xdigit:]]{2}\.0$ ]] || return 1
+    audio="${gpu%.*}.1"
+    for f in "${ASOUND_PROC_ROOT:-/proc/asound}"/card[0-9]*/eld#*; do
         [ -r "$f" ] || continue
-        if grep -qE '^monitor_present[[:space:]]+1$' "$f" &&
-           grep -qE '^eld_valid[[:space:]]+1$' "$f"; then
-            grep -E '^(monitor_present|eld_valid|monitor_name|connection_type|sad0_rates)' "$f" >&2 || true
+        card="${f%/*}"
+        device="${SOUND_SYSFS_ROOT:-/sys/class/sound}/${card##*/}/device"
+        [[ "$device" -ef "$audio" ]] || continue
+        eld="$(cat -- "$f")" || continue
+        # The function may have gone away and its ALSA index been reused.
+        [[ "$device" -ef "$audio" ]] || continue
+        if grep -qE '^monitor_present[[:space:]]+1$' <<<"$eld" &&
+           grep -qE '^eld_valid[[:space:]]+1$' <<<"$eld"; then
+            grep -E '^(monitor_present|eld_valid|monitor_name|connection_type|sad0_rates)' <<<"$eld" >&2 || true
             return 0
         fi
     done
