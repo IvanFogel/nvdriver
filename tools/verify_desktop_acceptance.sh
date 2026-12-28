@@ -250,7 +250,7 @@ run_vaapi_probe() {
 }
 
 run_hda_eld_probe() {
-    local gpu audio f card device eld key value monitor
+    local gpu audio f card device eld line monitor
     # Match the selected DRM function to its sibling HDA controller.
     # ALSA card numbers have no relationship to DRM card numbers.
     [ -n "${NV_DRM_CARD:-}" ] || return 1
@@ -269,13 +269,13 @@ run_hda_eld_probe() {
            grep -qE '^eld_valid[[:space:]]+1$' <<<"$eld"; then
             if [ -n "${EXPECTED_AUDIO_MONITOR:-}" ]; then
                 # Read the full name from this pin, preserving leading and embedded spaces.
-                monitor=""
+                # Trim field padding while preserving embedded whitespace.
+                # Trim field padding while preserving embedded whitespace.
                 while IFS= read -r line; do
-                    if [[ "$line" == monitor_name$'\t'* ]]; then
+                    if [[ "$line" == monitor_name[[:space:]]* ]]; then
                         monitor="${line#monitor_name}"
-                        while [[ "$monitor" == $'\t'* ]]; do
-                            monitor="${monitor#$'\t'}"
-                        done
+                        monitor="${monitor#"${monitor%%[![:space:]]*}"}"
+                        monitor="${monitor%"${monitor##*[![:space:]]}"}"
                     fi
                 done <<<"$eld"
                 [ "$monitor" = "$EXPECTED_AUDIO_MONITOR" ] || continue

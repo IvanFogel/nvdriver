@@ -20,6 +20,11 @@ def _source_helpers_snippet() -> str:
     )[0]
 
 
+def _dispatcher_helpers_snippet() -> str:
+    preamble = SCRIPT.read_text().split('echo "=== 0.', 1)[0]
+    return 'set -euo pipefail\nPASS=0\n' + preamble.split("PASS=0\n", 1)[1]
+
+
 class VerifyDesktopAcceptanceTests(unittest.TestCase):
     def test_bash_syntax_is_valid(self) -> None:
         subprocess.run(["bash", "-n", str(SCRIPT)], check=True)
@@ -36,7 +41,7 @@ class VerifyDesktopAcceptanceTests(unittest.TestCase):
     def test_hyprland_uses_active_layout_and_successful_ipc(self) -> None:
         desktop = SCRIPT.read_text().split('echo "=== 3.', 1)[1].split('echo "=== 4.', 1)[0].split("\n", 1)[1]
         # Run only the session section, with the real dispatcher and a fake compositor.
-        helpers = 'set -euo pipefail\nPASS=0\n' + SCRIPT.read_text().split('echo "=== 0.', 1)[0].split('PASS=0\n', 1)[1]
+        helpers = _dispatcher_helpers_snippet()
         with tempfile.TemporaryDirectory() as tmp:
             layout = Path(tmp) / "baseline.json"
             screen = dict(name="DP-1", width=1280, height=720, refreshRate=119.98,
@@ -250,9 +255,9 @@ ps() { return 0; }
             sink.write_text(valid + "monitor_name\t007\n")
             self.assertNotEqual(probe("card1", monitor="7").returncode, 0)
             self.assertEqual(probe("card1", monitor="007").returncode, 0)
-            sink.write_text(valid + "monitor_name\t\t Desk TV\n")
-            self.assertNotEqual(probe("card1", monitor="Desk TV").returncode, 0)
-            self.assertEqual(probe("card1", monitor=" Desk TV").returncode, 0)
+            sink.write_text(valid + "monitor_name\t\t Desk TV \t\n")
+            self.assertEqual(probe("card1", monitor="Desk TV").returncode, 0)
+            self.assertNotEqual(probe("card1", monitor=" Desk TV").returncode, 0)
             sink.unlink()
 
             # Reassign card7 as its last pin is read. Drop the stale observation.
@@ -272,7 +277,7 @@ cat() {
     def test_named_audio_monitor_enables_the_eld_check(self) -> None:
         text = SCRIPT.read_text()
         section = text.split('echo "=== 5c.', 1)[1].split('echo "=== 6.', 1)[0].split("\n", 1)[1]
-        helpers = 'set -euo pipefail\nPASS=0\n' + text.split('echo "=== 0.', 1)[0].split("PASS=0\n", 1)[1]
+        helpers = _dispatcher_helpers_snippet()
         # Exercise only the audio dispatcher with a failing mock probe.
         require = {"REQUIRE_AUDIO_ELD": "1"}
         named = {"EXPECTED_AUDIO_MONITOR": "Desk TV"}
