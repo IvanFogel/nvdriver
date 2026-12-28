@@ -250,6 +250,9 @@ ps() { return 0; }
             sink.write_text(valid + "monitor_name\t007\n")
             self.assertNotEqual(probe("card1", monitor="7").returncode, 0)
             self.assertEqual(probe("card1", monitor="007").returncode, 0)
+            sink.write_text(valid + "monitor_name\t\t Desk TV\n")
+            self.assertNotEqual(probe("card1", monitor="Desk TV").returncode, 0)
+            self.assertEqual(probe("card1", monitor=" Desk TV").returncode, 0)
             sink.unlink()
 
             # Reassign card7 as its last pin is read. Drop the stale observation.

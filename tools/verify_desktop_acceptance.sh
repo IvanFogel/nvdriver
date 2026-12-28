@@ -268,11 +268,14 @@ run_hda_eld_probe() {
         if grep -qE '^monitor_present[[:space:]]+1$' <<<"$eld" &&
            grep -qE '^eld_valid[[:space:]]+1$' <<<"$eld"; then
             if [ -n "${EXPECTED_AUDIO_MONITOR:-}" ]; then
-                # Read the full name from this pin, including embedded spaces.
+                # Read the full name from this pin, preserving leading and embedded spaces.
                 monitor=""
-                while read -r key value; do
-                    if [ "$key" = monitor_name ]; then
-                        monitor="$value"
+                while IFS= read -r line; do
+                    if [[ "$line" == monitor_name$'\t'* ]]; then
+                        monitor="${line#monitor_name}"
+                        while [[ "$monitor" == $'\t'* ]]; do
+                            monitor="${monitor#$'\t'}"
+                        done
                     fi
                 done <<<"$eld"
                 [ "$monitor" = "$EXPECTED_AUDIO_MONITOR" ] || continue
