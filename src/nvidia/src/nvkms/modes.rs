@@ -1312,14 +1312,14 @@ fn offer_displayid_modes(
             break;
         };
         payload = next;
-        // _nv003328kms and _nv003322kms accept complete formula records
-        // in a full 121-byte section, ignoring a partial final record.
+        // _nv003328kms and _nv003322kms count complete formula records,
+        // ignoring a partial final record.
         let (stride, limit) = match (version, *tag) {
             (1, 0x03) => (20, 6),
             (2, 0..=0x1f) => break, // Padding or invalid DisplayID 2.x block.
             (2, 0x22) if revision & 0x70 == 0 => (20, 6),
-            (2, 0x24) if blk[2] == 121 => (6, 10),
-            (2, 0x2a) if blk[2] == 121 => match (revision >> 4) & 7 {
+            (2, 0x24) => (6, 10),
+            (2, 0x2a) => match (revision >> 4) & 7 {
                 0 => (6, 18),
                 1 => (7, 16),
                 2 => (8, 14),
@@ -1332,7 +1332,7 @@ fn offer_displayid_modes(
             if !records.remainder().is_empty() {
                 continue;
             }
-        } else if !(1..=limit).contains(&records.len()) {
+        } else if records.len() > limit {
             break;
         }
         for d in records {
@@ -2435,9 +2435,10 @@ mod tests {
 
     fn displayid2_extension(blocks: &[u8]) -> [u8; 128] {
         let mut ext = [0; 128];
-        ext[..5].copy_from_slice(&[0x70, 0x20, 121, 2, 0]);
-        ext[5..5 + blocks.len()].copy_from_slice(blocks);
-        ext[126] = ext[1..126].iter().fold(0u8, |a, b| a.wrapping_sub(*b));
+        let end = 5 + blocks.len();
+        ext[..5].copy_from_slice(&[0x70, 0x20, blocks.len() as u8, 2, 0]);
+        ext[5..end].copy_from_slice(blocks);
+        ext[end] = ext[1..end].iter().fold(0u8, |a, b| a.wrapping_sub(*b));
         update_block_checksum(&mut ext);
         ext
     }
@@ -2448,6 +2449,17 @@ mod tests {
         base[126] = extensions;
         update_block_checksum(&mut base);
         base
+    }
+
+    #[test]
+    fn displayid_formula_accepts_single_record_sections() {
+        for tag in [0x24, 0x2a] {
+            let ext = displayid2_extension(&[tag, 0, 6, 2, 0xff, 9, 0x9f, 5, 239]);
+            let edid = [formula_base(1), ext].concat();
+            let mut mode = NvkmsModeTiming::default();
+            assert_eq!(validate_mode_index_from_edid(&edid, 0, &mut mode), 0);
+            assert_eq!(mode.refresh_mhz, 240_000);
+        }
     }
 
     #[test]
@@ -2510,18 +2522,22 @@ mod tests {
             3, 0x7f, 7, 0x38, 4, 143, 0, // RB3 needs a multiple of eight lines.
             2, 0xff, 0xff, 0xff, 0xff, 255, 3, // Out of range.
             2, 0x7f, 7, 0x37, 4, 143, 0,
-            0x24, 0, 5, 2, 0xff, 9, 0x9f, 5, // No complete descriptor ends the section.
+            0x24, 0, 5, 2, 0xff, 9, 0x9f, 5, // Incomplete block.
             0x24, 0, 6, 1, 0xff, 9, 0x9f, 5, 239,
+            0x2a, 0, 5, 2, 0xff, 9, 0x9f, 5,
+            0x22, 0, 20, // Type VII 1920x1080 at 60 Hz
+            0x13, 0x44, 2, 0, 0x7f, 7, 0x17, 1, 87, 0x80, 43, 0,
+            0x37, 4, 44, 0, 3, 0x80, 4, 0,
         ]);
         let edid = [formula_base(1), ext].concat();
         let mut mode = NvkmsModeTiming::default();
-        for (index, rate) in [(0, 240_000), (1, 144_000)] {
+        for (index, rate) in [(0, 240_000), (1, 144_000), (2, 239_970), (3, 60_000)] {
             assert_eq!(validate_mode_index_from_edid(&edid, index, &mut mode), 0);
             assert_eq!(mode.refresh_mhz, rate);
         }
-        assert_eq!(validate_mode_index_from_edid(&edid, 2, &mut mode), 1);
+        assert_eq!(validate_mode_index_from_edid(&edid, 4, &mut mode), 1);
         let mut bad = ext;
-        bad[126] ^= 1;
+        bad[5 + usize::from(ext[2])] ^= 1;
         update_block_checksum(&mut bad);
         assert_eq!(
             validate_mode_index_from_edid(&[formula_base(1), bad].concat(), 0, &mut mode),
