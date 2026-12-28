@@ -1318,6 +1318,7 @@ fn offer_displayid_modes(
             (1, 0x03) => (20, 6),
             (2, 0..=0x1f) => break, // Padding or invalid DisplayID 2.x block.
             (2, 0x22) if revision & 0x70 == 0 => (20, 6),
+            // Accept Type IX and X in short payloads too (stock divergence SD-3857).
             (2, 0x24) => (6, 10),
             (2, 0x2a) => match (revision >> 4) & 7 {
                 0 => (6, 18),
@@ -1333,7 +1334,12 @@ fn offer_displayid_modes(
                 continue;
             }
         } else if records.len() > limit {
-            break;
+            // Stock stops in a full payload. In a short one, skip just this
+            // block so a following detailed timing remains visible.
+            if blk[2] == 121 {
+                break;
+            }
+            continue;
         }
         for d in records {
             if version == 2 && *remaining_v2 == 0 {
@@ -2543,6 +2549,36 @@ mod tests {
             validate_mode_index_from_edid(&[formula_base(1), bad].concat(), 0, &mut mode),
             0
         );
+        assert_eq!(mode, FALLBACK_MODES[0]);
+    }
+
+    #[test]
+    fn displayid_skips_oversized_type_ix_before_type_vii() {
+        let mut blocks = std::vec::Vec::from([0x24, 0, 66]);
+        for _ in 0..11 {
+            blocks.extend_from_slice(&[2, 0xff, 9, 0x9f, 5, 239]); // 2560x1440 at 240 Hz
+        }
+        let mut full = blocks.clone();
+        full.extend_from_slice(&[0x24, 0, 6, 1, 0xff, 9, 0x9f, 5, 239]);
+        full.resize(121, 0);
+        #[rustfmt::skip]
+        blocks.extend_from_slice(&[
+            0x22, 0, 20, // Type VII 1920x1080 at 60 Hz
+            0x13, 0x44, 2, 0, 0x7f, 7, 0x17, 1, 87, 0x80, 43, 0,
+            0x37, 4, 44, 0, 3, 0x80, 4, 0,
+        ]);
+        let edid = [formula_base(1), displayid2_extension(&blocks)].concat();
+        let mut mode = NvkmsModeTiming::default();
+        assert_eq!(validate_mode_index_from_edid(&edid, 0, &mut mode), 0);
+        assert_eq!(
+            (mode.hdisplay, mode.vdisplay, mode.refresh_mhz, mode.source),
+            (1920, 1080, 60_000, MODE_SOURCE_EDID)
+        );
+        assert_eq!(validate_mode_index_from_edid(&edid, 1, &mut mode), 1);
+
+        // 580.178.04 stops before the next Type IX in a full payload.
+        let edid = [formula_base(1), displayid2_extension(&full)].concat();
+        assert_eq!(validate_mode_index_from_edid(&edid, 0, &mut mode), 0);
         assert_eq!(mode, FALLBACK_MODES[0]);
     }
 
