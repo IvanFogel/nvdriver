@@ -2688,7 +2688,8 @@ def hdmi_lib(tmp):
         [rustc, "--edition=2024", "-O", "--crate-type=staticlib",
          "-L", f"dependency={libs}", "--extern", f"nv_rs_core={libs}/libnv_rs_core.rlib",
          "-", "-o", lib],
-        input=functions, text=True, check=True,
+        # A rustup proxy also selects its toolchain from the working directory.
+        input=functions, text=True, cwd=ROOT, check=True,
     )
     return lib
 
@@ -7292,7 +7293,14 @@ int main(void) {{
     dev.caps.is_gsp_rm = true;
     struct nv_rs_kms_mode_timings tmds = m_4k120;
     struct nv_rs_hdmi_output out;
+    /* A direct timing request does not populate the GSP sink record. */
+    tmds.pixel_clock_khz = 340000U;
+    assert(!kms_validate_output_bpc_locked(&dev, 1U, NV_RS_KMS_CONN_HDMI, 0, &tmds, 10, NULL, false, &out));
+    assert(out.bpc == 8 && !out.frl_rate && out.source_10bpc);
+    tmds.pixel_clock_khz = 340001U;
+    assert(kms_validate_output_bpc_locked(&dev, 1U, NV_RS_KMS_CONN_HDMI, 0, &tmds, 0, NULL, false, &out) == -EBUSY);
     tmds.pixel_clock_khz = 594000U;
+    assert(kms_validate_output_bpc_locked(&dev, 1U, NV_RS_KMS_CONN_HDMI, 0, &tmds, 0, NULL, false, &out) == -EBUSY);
     assert(kms_validate_output_bpc_locked(&dev, 1U, NV_RS_KMS_CONN_HDMI, 0, &tmds, 0, NULL, true, &out) == -EBUSY);
     /* The selected EDID remains authoritative for discovery and
      * TEST_ONLY. A failed SET must not authorize 594 MHz programming. */

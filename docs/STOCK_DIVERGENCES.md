@@ -3860,6 +3860,10 @@ Existing entries keep their original numbers.
   10 bpc surface and send 8 bpc. On GSP it checks the DRM-selected EDID and the uncompressed
   RGB line budget with the minimum two-channel audio allowance. Other paths retain the legacy
   clock bands for four-lane FRL. This selector has no YCbCr or HDMI DSC fallback.
+  Before DRM publishes a selected EDID, a physical GSP HDMI connector allows
+  RGB8 over TMDS up to 340 MHz. A direct timing request cannot populate the
+  sink record. If a higher clock returns `-EBUSY`, probe the connector modes
+  before retrying. Programming still needs a sufficient, acknowledged link budget.
   A valid EDID without a usable TMDS limit publishes the selector's default of
   340 MHz. This distinguishes a known limit from an empty slot or a failed SET
   even if the capability word sent to RM is zero in both cases.
@@ -3916,7 +3920,9 @@ Existing entries keep their original numbers.
   on the requested out-fence, delivers the event and schedules a bad link status and
   hotplug notification.
   A queued flip rechecks for a failure after waiting on older work. Only a successful
-  modeset can clear the failure.
+  modeset can clear the failure. It can also complete before the deferred
+  notification runs. An event alone cannot tell a client whether that frame
+  reached scanout. Request an out-fence for per-flip errors.
 - **Why** DRM cannot return a late ioctl error and the event carries no status. The hardware
   may still fetch the original surfaces after DRM discards its old plane states. The Linux
   framebuffer references keep the GEM backing and any DMA mapping alive. Unlike
