@@ -227,7 +227,8 @@ ps() { return 0; }
             (target / "eld#0.1").write_text("monitor_present\t1\neld_valid\t0\n")
             self.assertEqual(probe("card0").returncode, 0)
             self.assertNotEqual(probe("card1").returncode, 0)  # Only the other GPU has a valid pin.
-            (target / "eld#0.2").write_text(valid + "monitor_name\tSelected\n")
+            first_valid = target / "eld#0.2"
+            first_valid.write_text(valid + "monitor_name\tSelected\n")
             ok = probe("card1")
             self.assertEqual(ok.returncode, 0, ok.stderr)
             self.assertIn("Selected", ok.stderr)
@@ -255,9 +256,16 @@ ps() { return 0; }
             sink.write_text(valid + "monitor_name\t007\n")
             self.assertNotEqual(probe("card1", monitor="7").returncode, 0)
             self.assertEqual(probe("card1", monitor="007").returncode, 0)
+
+            # A valid pin without a name must not hide a later match.
+            first_valid.write_text(valid)
             sink.write_text(valid + "monitor_name\t\t Desk TV \t\n")
-            self.assertEqual(probe("card1", monitor="Desk TV").returncode, 0)
-            self.assertNotEqual(probe("card1", monitor=" Desk TV").returncode, 0)
+            later = probe("card1", monitor="Desk TV")
+            self.assertEqual(later.returncode, 0, later.stderr)
+            self.assertIn("Desk TV", later.stderr)
+            wrong = probe("card1", monitor=" Desk TV")
+            self.assertEqual(wrong.returncode, 1, wrong.stderr)
+            self.assertIn("no valid ELD for monitor", wrong.stderr)
             sink.unlink()
 
             # Reassign card7 as its last pin is read. Drop the stale observation.
