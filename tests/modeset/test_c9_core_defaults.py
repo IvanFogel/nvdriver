@@ -46,9 +46,8 @@ class C9CoreDefaults(unittest.TestCase):
         self.assertNotIn("NVDISP_HEAD_SET_CRC_CONTROL", body)
         self.assertNotIn("NVDISP_HEAD_SET_CONTEXT_DMA_CRC", body)
 
-    def test_only_missing_system_address_is_rejected_before_submission(self):
-        # A failed Window flip cannot release the old framebuffer. A real
-        # video memory offset of zero must still reach the Window channel.
+    def test_c9_address_validation_precedes_submission(self):
+        # The submission fixture in test_modeset_dp_dsc exercises the address cases.
         body = self.src[self.src.index("static int kms_hw_commit_head("):]
         check = re.search(r"will_flip && dev->caps.window_channel_class >= 0xc97eU\) \{"
                           r"[^{}]*?addr < base[^{}]*?return -EIO;", body)

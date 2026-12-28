@@ -223,6 +223,13 @@ int main(void) {
     assert(!dev.hotplug_work.pending && sequences == 2U && seen_mask == 0x2800U);
     assert(broadcasts == 3U && drm_events == 3U && event_mask == 0x2800U);
 
+    dev.caps.is_gsp_rm = true;
+    dev.hdmi_changed = 0;
+    kms_hotplug_irq_trampoline((unsigned long)&dev, 0x0800U, 0x2000U);
+    run_work();
+    assert(event_mask == 0x0800U && dev.hdmi_changed == 0x2800U);
+    assert(broadcasts == 4U && drm_events == 4U);
+
     /* A refresh publishes with its AUX lock held, and a newer sample supersedes it. */
     struct nv_rs_kms_dp_sink slot = { .bw = 30U, .connected = true };
     mutex_lock(&dev.conn_probe_lock);

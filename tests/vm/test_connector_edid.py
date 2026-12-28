@@ -130,8 +130,9 @@ static int update_edid_blob(struct drm_connector *c, const u8 *bytes, size_t siz
     return 0;
 }
 
+static int override;
 #ifdef NV_RS_HAVE_DRM_EDID_READ_CUSTOM
-static int override, bad_checksum;
+static int bad_checksum;
 struct drm_edid {
     u8 bytes[NV_RS_KMS_EDID_MAX_BYTES];
     size_t size;
@@ -168,6 +169,18 @@ static int drm_edid_connector_update(struct drm_connector *c, const struct drm_e
 #define drm_edid_connector_add_modes(c) mode_count
 #define drm_edid_free(e) ((void)(e))
 #else
+#define NV_RS_HAVE_DRM_LOAD_EDID_FIRMWARE
+#define IS_ERR(p) ((p) == (void *)(intptr_t)-ENOENT)
+static struct edid *drm_load_edid_firmware(struct drm_connector *c)
+{
+    (void)c;
+    if (!override)
+        return (void *)(intptr_t)-ENOENT;
+    struct edid *e = calloc(1, sizeof(*e));
+    assert(e);
+    e->bytes[0] = override;
+    return e;
+}
 static u8 block_sum(const u8 *b) { u8 s = 0; for (int i = 0; i < EDID_BLOCK_BYTES; i++) s += b[i]; return s; }
 static int drm_connector_update_edid_property(struct drm_connector *c, const struct edid *e)
 {
@@ -177,10 +190,17 @@ static int drm_connector_update_edid_property(struct drm_connector *c, const str
     if (!bytes)
         return update_edid_blob(c, NULL, 0);
     blocks = 1U + (size_t)bytes[EDID_EXTENSION_COUNT];
-    assert(blocks * EDID_BLOCK_BYTES <= length && block_sum(bytes) == (u8)(marker + 1));
+    if (override)
+        assert(bytes[0] == override && blocks == 1);
+    else
+        assert(blocks * EDID_BLOCK_BYTES <= length && block_sum(bytes) == (u8)(marker + 1));
     return update_edid_blob(c, bytes, blocks * EDID_BLOCK_BYTES);
 }
-#define drm_add_edid_modes(c, e) mode_count
+static int drm_add_edid_modes(struct drm_connector *c, struct edid *e)
+{
+    assert(!memcmp(e, c->edid_bytes, c->edid_size));
+    return mode_count;
+}
 #endif
 #define drm_add_modes_noedid(c, w, h) ((w) == 1920 && (h) == 1080 ? 2 : 0)
 #define drm_set_preferred_mode(c, w, h) (preferred_fallback = (w) == 1920 && (h) == 1080)
@@ -260,13 +280,13 @@ int main(void)
     update_fails = 1;
     check(c, 2, 0, 12, 1, false);
     update_fails = 0;
-#ifdef NV_RS_HAVE_DRM_EDID_READ_CUSTOM
     override = 61;
     check(c, 3, 61, 13, 0, false);
     read_error = -ENODATA;
     check(c, 3, 61, 13, 0, false);
     read_error = 0;
     override = 0;
+#ifdef NV_RS_HAVE_DRM_EDID_READ_CUSTOM
     bad_checksum = 1;
     check(c, 2, 0, 14, 1, false);
     bad_checksum = 0;

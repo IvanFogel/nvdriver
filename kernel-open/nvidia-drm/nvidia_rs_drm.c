@@ -7072,10 +7072,11 @@ static void nv_rs_crtc_atomic_flush_kms(struct drm_crtc *crtc,
 				if (nv_fb->nv_gem->kind == NV_RS_GEM_DMABUF &&
 				    nv_fb->nv_gem->import_sgt &&
 				    nv_fb->nv_gem->import_sgt->nents == 1 &&
-				    nv_fb->nv_gem->import_sgt->sgl)
+				    nv_fb->nv_gem->import_sgt->sgl) {
+					commit.primary_dma_valid = true;
 					commit.primary_dma_addr =
 						sg_dma_address(nv_fb->nv_gem->import_sgt->sgl);
-				else if (nv_fb->nv_gem->kms_mem) {
+				} else if (nv_fb->nv_gem->kms_mem) {
 					commit.primary_mem = nv_fb->nv_gem->kms_mem;
 					if (!nv_fb->nv_gem->kms_mem->is_vidmem &&
 					    nv_fb->nv_gem->fbdev_sgt &&
@@ -7085,6 +7086,7 @@ static void nv_rs_crtc_atomic_flush_kms(struct drm_crtc *crtc,
 								&nv_dev->pdev->dev,
 								nv_fb->nv_gem->fbdev_sgt,
 								DMA_TO_DEVICE);
+						commit.primary_dma_valid = true;
 						commit.primary_dma_addr =
 							sg_dma_address(nv_fb->nv_gem->fbdev_sgt->sgl);
 					}
@@ -7262,6 +7264,9 @@ static int nv_rs_conn_get_modes_kms(struct drm_connector *connector,
 #ifdef NV_RS_HAVE_DRM_EDID_READ_CUSTOM
 		struct nv_rs_edid_ctx ctx;
 		const struct drm_edid *edid;
+#else
+		struct edid *firmware = NULL;
+		struct edid *selected;
 #endif
 
 		if (kms && nv_kms.get_edid(kms, route_info.dpy_id, edid_buf,
@@ -7282,8 +7287,13 @@ static int nv_rs_conn_get_modes_kms(struct drm_connector *connector,
 			edid_buf[0x7f] += edid_buf[0x7e] - (len / 128 - 1);
 			edid_buf[0x7e] = len / 128 - 1;
 		}
-		if (len >= 128 && !drm_connector_update_edid_property(connector,
-								(const struct edid *)edid_buf))
+#ifdef NV_RS_HAVE_DRM_LOAD_EDID_FIRMWARE
+		firmware = drm_load_edid_firmware(connector);
+		if (IS_ERR(firmware))
+			firmware = NULL;
+#endif
+		selected = firmware ? firmware : len >= 128 ? (struct edid *)edid_buf : NULL;
+		if (selected && !drm_connector_update_edid_property(connector, selected))
 			blob = connector->edid_blob_ptr;
 		else
 			drm_connector_update_edid_property(connector, NULL);
@@ -7303,7 +7313,8 @@ static int nv_rs_conn_get_modes_kms(struct drm_connector *connector,
 		if (!valid)
 			drm_connector_update_edid_property(connector, NULL);
 		else if (blob)
-			count = drm_add_edid_modes(connector, (struct edid *)edid_buf);
+			count = drm_add_edid_modes(connector, selected);
+		kfree(firmware);
 #endif
 		if (valid)
 			break;

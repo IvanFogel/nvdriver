@@ -10270,7 +10270,8 @@ static int kms_hw_commit_head(struct nv_rs_kms_device *dev,
 	}
 
 	cur_handle_id = commit->cursor_mem ? commit->cursor_mem->handle_id : 0ULL;
-	have_backing = (commit->primary_mem != NULL || commit->primary_dma_addr != 0ULL);
+	have_backing = (commit->primary_mem != NULL || commit->primary_dma_valid ||
+			commit->primary_dma_addr != 0ULL);
 	if (have_backing && (commit->fb_width == 0U || commit->fb_height == 0U))
 		return -EINVAL;
 	/* DRM supplies dimensions even if the primary mapping is missing.
@@ -10378,7 +10379,7 @@ static int kms_hw_commit_head(struct nv_rs_kms_device *dev,
 		u64 base = is_vid ? commit->primary_mem->vram_offset : commit->primary_dma_addr;
 
 		addr = base + commit->fb_offset;
-		if ((!is_vid && !base) || addr < base || (!is_vid && !(addr & ~0xfULL)))
+		if ((!is_vid && !commit->primary_dma_valid) || addr < base || (!is_vid && !(addr & ~0xfULL)))
 			return -EIO;
 	} else if (will_flip) {
 		/* EvoSetISOSurfaceAddressC3 needs a bound ContextDma. A raw

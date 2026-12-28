@@ -2099,7 +2099,8 @@ static int nv_rs_crtc_submit(struct nv_rs_drm_crtc *crtc, nv_rs_drm_atomic_state
                              struct nv_rs_kms_device *kms, const struct nv_rs_kms_head_commit *commit,
                              struct drm_framebuffer *primary, struct drm_framebuffer *cursor,
                              const struct nv_rs_drm_connector *conn) {
-    assert(crtc->cursor_lock && kms && state && conn && !primary);
+    assert(crtc->cursor_lock && kms && state && conn);
+    assert(!!primary == !!commit->primary_dma_valid);
     assert(!!cursor == !!commit->cursor_mem);
     submitted = *commit;
     submit_calls++;
@@ -2291,6 +2292,17 @@ int main(void) {
         }
     }
     crtc.cursor = NULL;
+    struct mock_sg mapped = { .nents = 1, .sgl = &gem };
+    struct mock_gem imported = { .kind = NV_RS_GEM_DMABUF, .import_sgt = &mapped };
+    struct nv_rs_drm_fb dma_fb = {
+        .base = { .format = &fmt10, .width = 2560, .height = 1440, .offsets = {4096} },
+        .nv_gem = &imported,
+    };
+    struct drm_plane_state dma_ps = { .fb = &dma_fb.base, .visible = true };
+    prim.state = &dma_ps;
+    nv_rs_crtc_atomic_flush_kms(&crtc, &request.base, &dummy_kms);
+    assert(submitted.primary_dma_valid && !submitted.primary_dma_addr && submitted.fb_offset == 4096);
+    assert(submitted.fb_modifier == NV_RS_DRM_MOD_INVALID);
     st.adjusted_mode = m;
     prim.state = &ps8;
     mock_new_ps = &ps10;
@@ -5779,7 +5791,7 @@ struct nv_rs_kms_head_commit {{
     u32 src_x, src_y, src_w, src_h;
     u32 head, enable, dpy_id, connector_type, sor_index, fb_width, fb_height, fb_pitch, fb_format, fb_offset;
     u64 fb_modifier, primary_dma_addr;
-    u8 tearing, hdmi_modeset;
+    u8 tearing, hdmi_modeset, primary_dma_valid;
     struct nv_rs_kms_mode_timings mode;
     struct nv_rs_kms_memory *primary_mem, *cursor_mem;
     s32 cursor_x, cursor_y;
@@ -5911,7 +5923,7 @@ static bool nvdisp_pb_make_room(void *c, struct nv_rs_modeset_dma_buf *pb, u32 *
         core_room = n;
     return true;
 }}
-static u32 window_ctx, window_offset;
+static u32 window_ctx, window_offset, window_lo;
 static void nvdisp_pb_push1(struct nv_rs_modeset_dma_buf *pb, u32 *put, u32 m, u32 d) {{
     if (pb == win_pb_watch) {{
         assert(win_room >= 8U);
@@ -5933,6 +5945,7 @@ static void nvdisp_pb_push1(struct nv_rs_modeset_dma_buf *pb, u32 *put, u32 m, u
     }}
     if (m == NVDISP_WIN_SET_CTX_DMA_ISO0) window_ctx = d;
     if (m == NVDISP_WIN_SET_OFFSET_ISO0) window_offset = d;
+    if (m == NVDISP_WIN_SET_SURF_LO_ISO0) window_lo = d;
     *put += 8U;
 }}
 static void nvdisp_pb_kickoff(void *c, u32 put) {{
@@ -6748,10 +6761,13 @@ int main(void) {{
 
     /* An update without a programmable surface must leave the old
      * image in place and report failure before submitting any work. */
-    struct nv_rs_kms_memory memory = {{ .size = 0x1000ULL + 10240ULL * 1440ULL }};
+    struct nv_rs_kms_mem_entry entry = {{
+        .mem = {{ .size = 0x1000ULL + 10240ULL * 1440ULL }},
+        .scanout_vram_valid = 1
+    }};
     dev.win_ready[0] = true;
     dev.win_pb[0].cpu_va = &pb;
-    c.primary_mem = &memory;
+    c.primary_mem = &entry.mem;
     c.fb_width = 2560; c.fb_height = 1440;
     c.fb_pitch = 10240;
     put = dev.core_put;
@@ -6764,10 +6780,13 @@ int main(void) {{
     dev.caps.window_channel_class = 0xc97eU;
     c.primary_dma_addr = 0;
     assert(kms_hw_commit_head(&dev, &c, NULL, NULL) == -EIO);
-    c.primary_mem = &memory;
+    c.primary_mem = &entry.mem;
     assert(kms_hw_commit_head(&dev, &c, NULL, NULL) == -EIO);
     c.fb_offset = 0x1000U;
     assert(kms_hw_commit_head(&dev, &c, NULL, NULL) == -EIO);
+    c.primary_dma_addr = 0x10000U;
+    assert(kms_hw_commit_head(&dev, &c, NULL, NULL) == -EIO);
+    c.primary_dma_valid = true;
     c.primary_dma_addr = ~0ULL - 0x7ffU; /* adding fb_offset would wrap to 0x800 */
     assert(kms_hw_commit_head(&dev, &c, NULL, NULL) == -EIO);
     c.fb_offset = 0;
@@ -6775,12 +6794,26 @@ int main(void) {{
     assert(kms_hw_commit_head(&dev, &c, NULL, NULL) == -EIO);
     c.fb_offset = 0x1000U;
     assert(detach_kickoff_calls == submitted && dev.core_put == put && dev.win_put[0] == before_win);
+    c.primary_dma_addr = 0;
+    window_lo = 0;
+    assert(!kms_hw_commit_head(&dev, &c, NULL, NULL));
+    assert((window_lo & ~0xfU) == 0x1000U && (window_lo & 1U));
+
+    entry.mem.is_vidmem = true;
+    c.primary_dma_valid = false;
+    c.fb_offset = 0;
+    window_lo = 0;
+    assert(!kms_hw_commit_head(&dev, &c, NULL, NULL));
+    assert((window_lo & ~0x2U) == 0x5U);
+    entry.mem.is_vidmem = false;
+    c.fb_offset = 0x1000U;
+    c.primary_dma_valid = true;
     c.primary_dma_addr = 0x10000U;
     assert(!kms_hw_commit_head(&dev, &c, NULL, NULL));
     assert(detach_kickoff_calls > submitted && dev.win_put[0] != before_win);
     dev.caps.window_channel_class = 0xc67eU;
     c.primary_dma_addr = 0;
-    memory.rm_ctxdma_handle = 0xabcU;
+    entry.mem.rm_ctxdma_handle = 0xabcU;
     assert(!kms_hw_commit_head(&dev, &c, NULL, NULL));
     assert(window_ctx == 0xabcU && window_offset == 0x10U);
 
@@ -6840,6 +6873,7 @@ int main(void) {{
     c.primary_mem = NULL;
     c.fb_width = c.fb_height = c.fb_offset = c.fb_pitch = 0;
     c.primary_dma_addr = 0;
+    c.primary_dma_valid = false;
     assert(!kms_commit_head(&dev, &c));
     assert(win_log_n == 3 && !window_ctx && !window_offset);
     assert(dev.core_put == put && dev.heads[0].hw_hdmi.bpc == 10);
@@ -9089,7 +9123,7 @@ struct nv_rs_kms_head_commit {{
     u32 src_x, src_y, src_w, src_h;
     u32 head, enable, dpy_id, connector_type, sor_index, fb_width, fb_height, fb_pitch, fb_format, fb_offset;
     u64 fb_modifier, primary_dma_addr;
-    u8 tearing, hdmi_modeset;
+    u8 tearing, hdmi_modeset, primary_dma_valid;
     struct nv_rs_kms_mode_timings mode;
     struct nv_rs_kms_memory *primary_mem, *cursor_mem;
     s32 cursor_x, cursor_y;
