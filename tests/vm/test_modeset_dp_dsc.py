@@ -1887,14 +1887,29 @@ typedef uint64_t u64;
 
 struct drm_device { int event_lock; };
 struct drm_format_info { u32 format; };
-struct drm_framebuffer { const struct drm_format_info *format; };
-struct drm_plane_state { struct drm_framebuffer *fb; };
+struct drm_framebuffer {
+    const struct drm_format_info *format;
+    u32 width, height, pitches[1], offsets[1];
+    u64 modifier;
+    struct { u32 id; } base;
+};
+struct drm_plane_state {
+    struct drm_framebuffer *fb;
+    u32 src_x, src_y, src_w, src_h, crtc_x, crtc_y, crtc_w, crtc_h;
+    bool visible;
+};
 struct drm_plane { struct drm_plane_state *state; };
-struct drm_crtc {
-    struct drm_device *dev; struct drm_plane *primary;
+struct nv_rs_drm_crtc {
+    u32 head, hw_cursor_fb_id;
+    int cursor_lock;
     struct { struct drm_framebuffer *primary; bool off_pending; } timed_out;
 };
-#define to_nv_crtc(c) (c)
+struct drm_crtc {
+    struct drm_device *dev;
+    struct drm_plane *primary, *cursor;
+    struct nv_rs_drm_crtc nv;
+};
+#define to_nv_crtc(c) (&(c)->nv)
 struct drm_pending_vblank_event { struct { int *fence; } base; };
 struct work_struct { bool queued; };
 #define READ_ONCE(v) (v)
@@ -1948,6 +1963,7 @@ struct nv_rs_kms_connector_info {
 DRM_CLOCK_TEST_OPS = r"""
 struct nv_rs_drm_device {
     struct nv_rs_kms_gpu_caps caps;
+    void *pdev;
     struct nv_rs_kms_device *kms_dev;
     u32 num_connectors;
     struct nv_rs_drm_connector connectors[2];
@@ -2055,6 +2071,42 @@ static void drm_crtc_send_vblank_event(struct drm_crtc *c, struct drm_pending_vb
 }
 """
 
+DRM_FLUSH_MOCK = r"""
+struct nv_rs_kms_memory { bool is_vidmem; };
+struct mock_sg { u32 nents; void *sgl; };
+struct mock_gem {
+    int kind;
+    struct mock_sg *import_sgt, *fbdev_sgt;
+    struct nv_rs_kms_memory *kms_mem;
+};
+struct nv_rs_drm_fb {
+    struct drm_framebuffer base;
+    bool has_modifier;
+    struct mock_gem *nv_gem;
+};
+static struct nv_rs_kms_head_commit submitted;
+static unsigned submit_calls;
+#define to_nv_fb(fb) container_of(fb, struct nv_rs_drm_fb, base)
+#define NV_RS_GEM_DMABUF 1
+#define sg_dma_address(sg) 0ULL
+#define dma_sync_sgtable_for_device(...) assert(0)
+#define nv_rs_fill_commit_audio_eld_from_raw(...) ((void)0)
+#define nv_rs_trace_kms_flip(...) ((void)0)
+#define pr_warn_ratelimited(...) assert(0)
+#define mutex_lock spin_lock
+#define mutex_unlock spin_unlock
+static int nv_rs_crtc_submit(struct nv_rs_drm_crtc *crtc, nv_rs_drm_atomic_state_t *state,
+                             struct nv_rs_kms_device *kms, const struct nv_rs_kms_head_commit *commit,
+                             struct drm_framebuffer *primary, struct drm_framebuffer *cursor,
+                             const struct nv_rs_drm_connector *conn) {
+    assert(crtc->cursor_lock && kms && state && conn && !primary);
+    assert(!!cursor == !!commit->cursor_mem);
+    submitted = *commit;
+    submit_calls++;
+    return 0;
+}
+"""
+
 DRM_CLOCK_TEST_MAIN = r"""
 int main(void) {
     struct drm_device ddev = {0};
@@ -2137,7 +2189,7 @@ int main(void) {
     struct nv_rs_kms_device dummy_kms = {0};
     struct drm_connector_state cs = { .crtc = &crtc };
     struct drm_format_info fmt8 = { .format = 0x34325258U };
-    struct drm_format_info fmt10 = { .format = 0x30335258U };
+    struct drm_format_info fmt10 = { .format = 0x30334258U }; /* XB30 */
     struct drm_framebuffer fb8 = { .format = &fmt8 };
     struct drm_framebuffer fb10 = { .format = &fmt10 };
     struct drm_plane_state ps8 = { .fb = &fb8 };
@@ -2191,18 +2243,55 @@ int main(void) {
     assert(next.hdmi.bpc == 8 && !st.mode_changed && !request.hdmi_modeset);
     assert(!request.hdmi_retry && mock_confirmed_only);
 
-    /* Removing a primary plane leaves the CRTC and its output active.
-     * A later cursor change still uses that source depth. */
+    /* A primary clear leaves HDMI active. Follow XB30 from validation
+     * through the worker, both at 10 bpc over FRL and with RGB8 fallback. */
     struct drm_plane_state empty = {0};
-    prev = next;
-    mock_new_ps = &empty;
-    assert(!nv_rs_crtc_atomic_check(&crtc, &request.base));
-    assert(mock_validate_last_fmt == fmt10.format && !st.mode_changed);
-    prev = next;
-    prim.state = &empty;
-    mock_new_ps = NULL;
-    assert(!nv_rs_crtc_atomic_check(&crtc, &request.base));
-    assert(mock_validate_last_fmt == fmt10.format && !st.mode_changed);
+    struct nv_rs_kms_memory image = {0};
+    struct mock_gem gem = { .kms_mem = &image };
+    struct drm_format_info argb = { .format = 0x34325241U };
+    struct nv_rs_drm_fb cursor_fb = { .base = { .format = &argb, .base.id = 42 }, .nv_gem = &gem };
+    struct drm_plane_state move = { .fb = &cursor_fb.base, .visible = true, .crtc_w = 64, .crtc_h = 64 };
+    struct drm_plane cursor = { .state = &move };
+    for (int deep = 1; deep >= 0; --deep) {
+        prim.state = mock_new_ps = &ps10;
+        st.adjusted_mode.hdisplay = deep ? 2560 : 3840;
+        st.adjusted_mode.vdisplay = deep ? 1440 : 2160;
+        st.adjusted_mode.clock = deep ? 497750 : 297000;
+        prev = next;
+        prev.hdmi = mock_output = (struct nv_rs_hdmi_output){
+            .bpc = deep ? 10 : 8, .frl_rate = deep ? 2 : 0, .source_10bpc = 1,
+        };
+        assert(!nv_rs_crtc_atomic_check(&crtc, &request.base));
+        assert(next.hdmi_fb_format == fmt10.format && !st.mode_changed);
+        for (int cursor_only = 0; cursor_only <= 1; ++cursor_only) {
+            prev = next;
+            next.hdmi = (struct nv_rs_hdmi_output){0};
+            next.hdmi_fb_format = 0;
+            mock_new_ps = cursor_only ? NULL : &empty;
+            mock_validate_calls = 0;
+            assert(!nv_rs_crtc_atomic_check(&crtc, &request.base));
+            assert(mock_validate_calls == 1 && mock_validate_last_fmt == fmt10.format);
+            request.captured = true;
+            assert(!nv_rs_crtc_atomic_check(&crtc, &request.base));
+            assert(mock_confirmed_only && mock_validate_calls == 2 && !st.mode_changed);
+            assert(next.hdmi.bpc == mock_output.bpc && next.hdmi.frl_rate == mock_output.frl_rate);
+            assert(next.hdmi.source_10bpc && !request.hdmi_modeset && !request.hdmi_retry);
+            prim.state = &empty;
+            crtc.cursor = cursor_only ? &cursor : NULL;
+            submit_calls = 0;
+            nv_rs_crtc_atomic_flush_kms(&crtc, &request.base, &dummy_kms);
+            assert(submit_calls == 1 && submitted.enable && !submitted.hdmi_modeset);
+            assert(submitted.connector_type == NV_RS_KMS_CONN_HDMI && submitted.dpy_id == 0x2000U);
+            assert(!submitted.fb_width && !submitted.fb_height);
+            assert(!submitted.primary_mem && !submitted.primary_dma_addr);
+            assert(submitted.fb_format == fmt10.format && submitted.fb_format == mock_validate_last_fmt);
+            assert(submitted.cursor_mem == (cursor_only ? &image : NULL));
+            assert(crtc.nv.hw_cursor_fb_id == (cursor_only ? cursor_fb.base.base.id : 0));
+            request.captured = false;
+        }
+    }
+    crtc.cursor = NULL;
+    st.adjusted_mode = m;
     prim.state = &ps8;
     mock_new_ps = &ps10;
 
@@ -2217,12 +2306,12 @@ int main(void) {
     prev.hdmi = (struct nv_rs_hdmi_output){ .bpc = 10, .frl_rate = 3 };
     mock_output = prev.hdmi;
     st.async_flip = true;
-    crtc.timed_out.primary = &fb8;
+    crtc.nv.timed_out.primary = &fb8;
     assert(nv_rs_crtc_atomic_check(&crtc, &request.base) == -EINVAL);
-    crtc.timed_out.primary = NULL;
-    crtc.timed_out.off_pending = true;
+    crtc.nv.timed_out.primary = NULL;
+    crtc.nv.timed_out.off_pending = true;
     assert(nv_rs_crtc_atomic_check(&crtc, &request.base) == -EINVAL);
-    crtc.timed_out.off_pending = false;
+    crtc.nv.timed_out.off_pending = false;
     assert(!nv_rs_crtc_atomic_check(&crtc, &request.base));
     assert(next.hdmi.bpc == 10 && next.hdmi.frl_rate == 3 && !st.mode_changed);
     assert(mock_confirmed_only && next.has_route_snapshot && next.route_conn_idx == 0);
@@ -2331,7 +2420,7 @@ int main(void) {
     mock_validate_calls = 0U;
     st.needs_modeset = true;
     assert(nv_rs_crtc_atomic_check(&crtc, &request.base) == -EINVAL);
-    assert(mock_validate_calls == 1U && mock_validate_last_fmt == 0x30335258U);
+    assert(mock_validate_calls == 1U && mock_validate_last_fmt == fmt10.format);
     return 0;
 }
 """
@@ -2849,6 +2938,7 @@ fn main() {{
         conn_mode_valid = (extract_function(drm_source, "static enum drm_mode_status nv_rs_conn_mode_valid_kms(") +
                            "\n\n" +
                            extract_function(drm_source, "static enum drm_mode_status nv_rs_conn_mode_valid("))
+        kms_abi = MODESET_SOURCE.with_name("nv_rs_kms_abi.h").read_text()
         program = "\n\n".join(
             [
                 DRM_CLOCK_TEST_HEADER,
@@ -2861,8 +2951,13 @@ fn main() {{
                 extract_block(MODESET_SOURCE.with_name("nv_rs_surface_valid.h").read_text(),
                               "#define NV_RS_DRM_MOD_INVALID", "\n"),
                 DRM_COMPLETION_MOCK,
+                "typedef int32_t s32;",
+                extract_block(kms_abi, "struct nv_rs_kms_head_commit {", "};"),
+                DRM_FLUSH_MOCK,
+                extract_function(drm_source, "static void nv_rs_conn_apply_route_and_fill_commit("),
                 extract_function(drm_source, "static void nv_rs_hdmi_status_work("),
                 extract_function(drm_source, "static void nv_rs_crtc_finish_flip("),
+                extract_function(drm_source, "static void nv_rs_crtc_atomic_flush_kms("),
                 timings_helper,
                 pclk_helper,
                 atomic_check,
