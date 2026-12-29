@@ -79,7 +79,7 @@ void encode(u8 dst[48], const struct nv_rs_nvkms_mode_timing *mt, const char *ve
             (tmp / "le.rs").symlink_to(MODES.parent.parent / "le.rs")
             (tmp / "modes.rs").symlink_to(MODES)
             (tmp / "probe.rs").write_text(RUST_PROBE)
-            subprocess.run([*cc_cmd(), "-std=c11", "-Wall", "-Werror", "-c", "-x", "c", "-",
+            subprocess.run([*cc_cmd(), "-std=c11", "-Wall", "-Werror", "-fPIC", "-c", "-x", "c", "-",
                             "-o", "encoder.o"], cwd=tmp, input=c, text=True, check=True, timeout=60)
             subprocess.run(["rustc", "--edition=2024", tmp / "probe.rs", "-C",
                             f"link-arg={tmp / 'encoder.o'}", "-o", tmp / "probe"],

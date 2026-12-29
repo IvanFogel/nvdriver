@@ -68,7 +68,7 @@ void build_reply(u8 *reply, const struct nv_rs_nvkms_mode_timing *timing, bool a
     (tmp / "le.rs").symlink_to(MODES.parent.parent / "le.rs")
     (tmp / "modes.rs").symlink_to(MODES)
     (tmp / "probe.rs").write_text(PROBE)
-    subprocess.run([*cc_cmd(), "-std=c11", "-Wall", "-Werror", "-c", "-x", "c", "-",
+    subprocess.run([*cc_cmd(), "-std=c11", "-Wall", "-Werror", "-fPIC", "-c", "-x", "c", "-",
                     "-o", "reply.o"], cwd=tmp, input=code, text=True, check=True, timeout=60)
     subprocess.run(["rustc", "--edition=2024", tmp / "probe.rs", "-C",
                     f"link-arg={tmp / 'reply.o'}", "-o", tmp / "probe"],
