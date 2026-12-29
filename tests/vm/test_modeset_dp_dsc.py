@@ -9294,11 +9294,11 @@ static void kms_dp_record_rollback_cleanup(struct nv_rs_kms_device *d, struct nv
 {KMS_HW_DETACH_HEAD_CORE_STUB}
 {KMS_HW_QUIESCE_HEADS_FOR_ENABLE_STUB}
 
+{extract_function(source, "static void __iomem *kms_hw_window_ctrl(")}
 #define BIT(n) (1U << (n))
 #define msleep(ms) ((void)(ms))
 static bool ca_multi, ca_rgb8;
 {win_commit_bytes_def}
-{extract_function(source, "static void __iomem *kms_hw_window_ctrl(")}
 {extract_function(source, "static bool kms_hw_window_usable(")}
 {extract_function(source, "static void kms_hw_push_window_off(")}
 {extract_function(source, "static void kms_hw_kick_window_update(")}
