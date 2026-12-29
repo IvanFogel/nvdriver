@@ -3857,7 +3857,9 @@ Existing entries keep their original numbers.
   `_nv003229kms` (SET_HDMI_SINK_CAPS) proceeds to `_nv002747kms` regardless of RM status.
   See `nvSendHdmiCapsToRm` and `nvDpyProbeMaxPixelClock` in the open modeset source.
 - **nvdriver** starts with the DRM framebuffer format and the active RGB8 override. It can keep a
-  10 bpc surface and send 8 bpc. On GSP it checks the DRM-selected EDID and the uncompressed
+  10 bpc surface and send 8 bpc. For 10 bpc RGB over TMDS, it also enforces the 324 MHz pixel
+  clock limit on the C6, C7, C9, CA, CB and CC display cores listed in R580 `nvkms-hal.c`.
+  This limit does not apply to FRL. On GSP it checks the DRM-selected EDID and the uncompressed
   RGB line budget with the minimum two-channel audio allowance. Other paths retain the legacy
   clock bands for four-lane FRL. This selector has no YCbCr or HDMI DSC fallback.
   Before DRM publishes a selected EDID, a physical GSP HDMI connector allows

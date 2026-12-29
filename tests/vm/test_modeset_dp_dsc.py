@@ -2676,7 +2676,7 @@ def commit_abi(drm):
 def hdmi_abi():
     header = MODESET_SOURCE.with_name("nv_rs_kms_abi.h").read_text()
     return "typedef uint16_t u16;\n" + extract_block(
-        header, "struct nv_rs_hdmi_link {", "bool prefer_10, bool gsp);"
+        header, "struct nv_rs_hdmi_link {", "bool prefer_10, bool gsp, u32 core_class);"
     )
 
 
@@ -4325,25 +4325,29 @@ int main(void) {{
     /* C671 SET_HDMI_FRL_CONFIG forwards both three-lane codes. */
     link.max_tmds_mhz = 165;
     link.max_frl_rate = 1;
-    struct nv_rs_hdmi_output out = nv_rs_nvkms_hdmi_mode_output(link, 297000, 3840, 4400, false, true);
+    struct nv_rs_hdmi_output out = nv_rs_nvkms_hdmi_mode_output_for_core(link, 297000, 3840, 4400, false, true,
+                                              dev.caps.core_channel_class);
     assert(out.bpc == 8 && out.frl_rate == 1);
     expected_rate = 1;
     assert(kms_train_hdmi_frl_gsp(&dev, mock_connected_mask, out.frl_rate));
     link.max_tmds_mhz = 340;
     link.max_frl_rate = 2;
-    out = nv_rs_nvkms_hdmi_mode_output(link, 593410, 3840, 4400, true, true);
+    out = nv_rs_nvkms_hdmi_mode_output_for_core(link, 593410, 3840, 4400, true, true,
+                                              dev.caps.core_channel_class);
     assert(out.bpc == 8 && out.frl_rate == 2 && out.source_10bpc);
     expected_rate = 2;
     assert(kms_train_hdmi_frl_gsp(&dev, mock_connected_mask, out.frl_rate));
     link.max_tmds_mhz = 600;
     link.max_frl_rate = 3;
     expected_rate = 3;
-    out = nv_rs_nvkms_hdmi_mode_output(link, 742500, 3840, 4400, false, true);
+    out = nv_rs_nvkms_hdmi_mode_output_for_core(link, 742500, 3840, 4400, false, true,
+                                              dev.caps.core_channel_class);
     assert(out.bpc == 8 && out.frl_rate == 3);
     assert(kms_train_hdmi_frl_gsp(&dev, mock_connected_mask, out.frl_rate));
     sink_error = 1;
     assert(!kms_train_hdmi_frl_gsp(&dev, mock_connected_mask, out.frl_rate));
-    out = nv_rs_nvkms_hdmi_mode_output(link, 1000000, 3840, 4400, false, true);
+    out = nv_rs_nvkms_hdmi_mode_output_for_core(link, 1000000, 3840, 4400, false, true,
+                                              dev.caps.core_channel_class);
     assert(!out.bpc && !out.frl_rate);
     assert(!kms_train_hdmi_frl_gsp(&dev, mock_connected_mask, out.frl_rate));
     assert(frl_calls == 4);
@@ -4352,7 +4356,8 @@ int main(void) {{
     assert(!kms_drm_query_connectors(&dev, conns, 4, &count));
     assert(!sample_drm_edid(&dev, mock_connected_mask, edid, sizeof(edid), &len));
     assert(sink_calls == 1 && dev.hdmi_link[13].max_tmds_mhz == 600);
-    out = nv_rs_nvkms_hdmi_mode_output(dev.hdmi_link[13], 593410, 3840, 4400, false, true);
+    out = nv_rs_nvkms_hdmi_mode_output_for_core(dev.hdmi_link[13], 593410, 3840, 4400, false, true,
+                                              dev.caps.core_channel_class);
     assert(out.bpc == 8 && !out.frl_rate);
     /* A new character rate with the same SET flags still changes the link. */
     tmds_5mhz = 80;
@@ -7422,6 +7427,16 @@ int main(void) {{
     dev.hdmi_link[0].flags = NV_RS_HDMI_DC30;
     assert(kms_validate_output_bpc_locked(&dev, 1U, NV_RS_KMS_CONN_HDMI, 0, &tmds, 0, NULL, true, &out) == 0);
     assert(kms_validate_output_bpc_locked(&dev, 2U, NV_RS_KMS_CONN_HDMI, 0, &tmds, 0, NULL, true, &out) == -EBUSY);
+    /* Both the selected and confirmed links use the C9 core's RGB10 TMDS limit. */
+    dev.hdmi_edid_link[0] = dev.hdmi_link[0];
+    for (u32 confirmed = 0; confirmed <= 1; ++confirmed) {{
+        tmds.pixel_clock_khz = 324000U;
+        assert(!kms_validate_hdmi_output_locked(&dev, 1, &tmds, true, confirmed, &out));
+        assert(out.bpc == 10 && !out.frl_rate);
+        tmds.pixel_clock_khz++;
+        assert(!kms_validate_hdmi_output_locked(&dev, 1, &tmds, true, confirmed, &out));
+        assert(out.bpc == 8 && !out.frl_rate && out.source_10bpc);
+    }}
     tmds.pixel_clock_khz = 497750U; /* GA104 XB30 surface, HDMI 2.0, #737 */
     assert(kms_validate_output_bpc_locked(&dev, 1U, NV_RS_KMS_CONN_HDMI, 0, &tmds, 10, NULL, true, &out) == 0);
     assert(out.bpc == 8 && !out.frl_rate);
@@ -7440,6 +7455,12 @@ int main(void) {{
 
     /* Non-GSP does not publish GSP sink limits. Preserve its trainer bands. */
     dev.caps.is_gsp_rm = false;
+    tmds.pixel_clock_khz = 324000U;
+    assert(!kms_validate_hdmi_output_locked(&dev, 1, &tmds, true, true, &out));
+    assert(out.bpc == 10 && !out.frl_rate);
+    tmds.pixel_clock_khz++;
+    assert(!kms_validate_hdmi_output_locked(&dev, 1, &tmds, true, true, &out));
+    assert(out.bpc == 10 && out.frl_rate == 3);
     tmds.pixel_clock_khz = 1188000U;
     out = (struct nv_rs_hdmi_output){{0}};
     assert(!kms_validate_output_bpc_locked(&dev, 1U, NV_RS_KMS_CONN_HDMI, 0, &tmds, 0, NULL, true, &out));

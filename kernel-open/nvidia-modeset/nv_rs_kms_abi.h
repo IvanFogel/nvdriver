@@ -162,9 +162,9 @@ void nv_rs_nvkms_hdmi_retry(struct nv_rs_hdmi_sinks *sinks, u32 mask);
 int nv_rs_nvkms_hdmi_hold(struct nv_rs_hdmi_sinks *sinks, u32 mask, bool acquire, bool probed);
 struct nv_rs_hdmi_link nv_rs_nvkms_hdmi_finish(struct nv_rs_hdmi_sinks *sinks, u32 dpy_id,
 					       bool accepted);
-struct nv_rs_hdmi_output nv_rs_nvkms_hdmi_mode_output(
+struct nv_rs_hdmi_output nv_rs_nvkms_hdmi_mode_output_for_core(
 	struct nv_rs_hdmi_link link, u32 pixel_khz, u32 hdisplay, u32 htotal,
-	bool prefer_10, bool gsp);
+	bool prefer_10, bool gsp, u32 core_class);
 
 struct nv_rs_kms_mode_timings {
 	u32 pixel_clock_khz;

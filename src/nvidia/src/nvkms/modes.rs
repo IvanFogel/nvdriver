@@ -5079,7 +5079,12 @@ mod tests {
             assert_eq!(sink.caps, 5);
             assert_eq!(sink.link.max_tmds_mhz, 600);
             assert_eq!(sink.link.flags, HdmiLink::DC30);
-            assert_eq!(sink.link.output(594_000, false, Some((3840, 4400))).bpc, 8);
+            assert_eq!(
+                sink.link
+                    .output(0xc67d, 594_000, false, Some((3840, 4400)))
+                    .bpc,
+                8
+            );
 
             let later = with_cta_data(edid.clone(), &[0x67, 0xd8, 0x5d, 0xc4, 1, 90, 0x80, 0]);
             assert_eq!(hdmi_sink(&later, 0xc67d).link.max_tmds_mhz, 450);
@@ -5146,12 +5151,11 @@ mod tests {
         let parse = |blocks: &[u8]| hdmi_sink(&with_cta_data(base.to_vec(), blocks), 0xc67d).link;
         let link = parse(&data);
         let line = Some((3840, 4400));
-        assert_eq!(link.output(480_000, true, line).bpc, 10);
-        assert_eq!(link.output(480_001, true, line).bpc, 8);
+        assert_eq!(link.output(0xc67d, 324_000, true, line).bpc, 10);
         // GA104, XB30, 2560x1440@120 from #737, plus 3840x2160@60.
-        for clock in [497_750, 594_000, 600_000] {
+        for clock in [324_001, 480_000, 480_001, 497_750, 594_000, 600_000] {
             assert_eq!(
-                link.output(clock, true, line),
+                link.output(0xc67d, clock, true, line),
                 HdmiOutput {
                     bpc: 8,
                     frl_rate: 0,
@@ -5159,52 +5163,62 @@ mod tests {
                 }
             );
         }
-        assert_eq!(link.output(600_001, false, line).bpc, 0);
+        assert_eq!(link.output(0xc67d, 600_001, false, line).bpc, 0);
         data[14] = 0x30;
         let link = parse(&data);
+        // The extra 10 bpc limit applies only to TMDS.
+        let out = link.output(0xc67d, 400_000, true, line);
+        assert_eq!(out.bpc, 10);
+        assert_ne!(out.frl_rate, 0);
         assert_eq!(
-            link.output(497_750, true, line),
+            link.output(0xc67d, 497_750, true, line),
             HdmiOutput {
                 bpc: 10,
                 frl_rate: 2,
                 source_10bpc: 1
             }
         );
-        assert_eq!(link.output(497_750, false, line).frl_rate, 0);
+        assert_eq!(link.output(0xc67d, 497_750, false, line).frl_rate, 0);
         data[12] = 68;
         let limited = parse(&data);
-        assert_eq!(limited.output(340_000, false, line).frl_rate, 0);
-        assert_eq!(limited.output(340_001, false, line).frl_rate, 1);
-        assert_eq!(limited.output(500_000, false, line).bpc, 8);
-        assert_eq!(limited.output(500_000, true, line).bpc, 10);
+        assert_eq!(limited.output(0xc67d, 340_000, false, line).frl_rate, 0);
+        assert_eq!(limited.output(0xc67d, 340_001, false, line).frl_rate, 1);
+        assert_eq!(limited.output(0xc67d, 500_000, false, line).bpc, 8);
+        assert_eq!(limited.output(0xc67d, 500_000, true, line).bpc, 10);
         data[12] = 120;
         assert_eq!(
-            link.output(800_000, true, line),
+            link.output(0xc67d, 800_000, true, line),
             HdmiOutput {
                 bpc: 8,
                 frl_rate: 3,
                 source_10bpc: 1
             }
         );
-        assert_eq!(link.output(1_188_000, false, line).bpc, 0);
+        assert_eq!(link.output(0xc67d, 1_188_000, false, line).bpc, 0);
         data[14] = 0x60;
-        assert_eq!(parse(&data).output(1_188_000, true, line).frl_rate, 5);
+        assert_eq!(
+            parse(&data).output(0xc67d, 1_188_000, true, line).frl_rate,
+            5
+        );
         let link = parse(&data);
         // Keep the four-lane clock bands on the non-GSP path.
         let line = None;
-        assert_eq!(link.output(1_422_222, true, line).bpc, 10);
-        assert_eq!(link.output(1_422_223, true, line).bpc, 8);
-        assert_eq!(link.output(1_777_777, false, line).frl_rate, 6);
+        assert_eq!(link.output(0xc67d, 1_422_222, true, line).bpc, 10);
+        assert_eq!(link.output(0xc67d, 1_422_223, true, line).bpc, 8);
+        assert_eq!(link.output(0xc67d, 1_777_777, false, line).frl_rate, 6);
         for clock in [1_777_778, 2_373_620, u32::MAX] {
-            assert_eq!(link.output(clock, true, line), HdmiOutput::default());
+            assert_eq!(
+                link.output(0xc67d, clock, true, line),
+                HdmiOutput::default()
+            );
         }
         data[6] = 0;
-        assert_eq!(parse(&data).output(297_000, true, line).bpc, 8);
+        assert_eq!(parse(&data).output(0xc67d, 297_000, true, line).bpc, 8);
         data[13] = 0;
         let no_scdc = parse(&data);
-        assert_eq!(no_scdc.output(340_000, true, line).bpc, 8);
-        assert_eq!(no_scdc.output(340_001, true, line).bpc, 0);
-        assert_eq!(no_scdc.output(1_188_000, false, line).bpc, 0);
+        assert_eq!(no_scdc.output(0xc67d, 340_000, true, line).bpc, 8);
+        assert_eq!(no_scdc.output(0xc67d, 340_001, true, line).bpc, 0);
+        assert_eq!(no_scdc.output(0xc67d, 1_188_000, false, line).bpc, 0);
     }
 
     #[test]

@@ -10029,9 +10029,9 @@ static int kms_validate_hdmi_output_locked(struct nv_rs_kms_device *dev, u32 dpy
 	}
 	if (ca_use_rgb8(dev, dpy_id, NV_RS_KMS_CONN_HDMI))
 		link.flags &= ~NV_RS_HDMI_DC30;
-	output = nv_rs_nvkms_hdmi_mode_output(
+	output = nv_rs_nvkms_hdmi_mode_output_for_core(
 		link, mode->pixel_clock_khz, mode->hdisplay, mode->htotal,
-		is_10bpc, dev->caps.is_gsp_rm);
+		is_10bpc, dev->caps.is_gsp_rm, dev->caps.core_channel_class);
 	if (hdmi)
 		*hdmi = output;
 	if (output.bpc)

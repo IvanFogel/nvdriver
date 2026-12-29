@@ -13,6 +13,7 @@ impl HdmiLink {
     /// RGB policy and the non-GSP rate bands are stock divergence SD-2119.
     pub fn output(
         self,
+        core_class: u32,
         pixel_khz: u32,
         prefer_10: bool,
         // Active and total horizontal pixels for the GSP sink path.
@@ -22,6 +23,13 @@ impl HdmiLink {
         if pixel_khz == 0 || pixel_khz > super::modes::MAX_PIXEL_CLOCK_KHZ {
             return HdmiOutput::default();
         }
+        // R580 nvkms-hal.c sets hdmiTmds10BpcMaxPClkMHz on these
+        // cores. _nv003003kms checks the pixel clock independently of
+        // the sink's character rate. FRL can still carry 10 bpc.
+        let tmds_10bpc_ok = match core_class {
+            0xc67d | 0xc77d | 0xc97d | 0xca7d | 0xcb7d | 0xcc7d => pixel_khz <= 324_000,
+            _ => true,
+        };
         let source_10bpc = u32::from(prefer_10);
         for bpc in [10, 8] {
             if bpc == 10 && (!prefer_10 || self.flags & Self::DC30 == 0) {
@@ -35,7 +43,7 @@ impl HdmiLink {
                 0 => Self::DEFAULT_TMDS_MHZ,
                 mhz => mhz.min(600),
             };
-            if hz <= u64::from(max_mhz) * 1_000_000 {
+            if (bpc != 10 || tmds_10bpc_ok) && hz <= u64::from(max_mhz) * 1_000_000 {
                 return HdmiOutput {
                     bpc,
                     frl_rate: 0,
@@ -256,6 +264,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn ten_bit_tmds_must_fit_both_the_source_and_the_sink() {
+        let mut link = HdmiLink {
+            max_tmds_mhz: 600,
+            max_frl_rate: 0,
+            flags: HdmiLink::DC30,
+        };
+        for core in [0xc67d, 0xc77d, 0xc97d, 0xca7d, 0xcb7d, 0xcc7d] {
+            assert_eq!(link.output(core, 324_000, true, None).bpc, 10);
+            assert_eq!(link.output(core, 324_001, true, None).bpc, 8);
+        }
+        // Earlier cores have no extra limit. Keep the 4/5 TMDS budget.
+        assert_eq!(link.output(0xc57d, 480_000, true, None).bpc, 10);
+        assert_eq!(link.output(0xc57d, 480_001, true, None).bpc, 8);
+        link.max_tmds_mhz = 340;
+        assert_eq!(link.output(0xc67d, 272_000, true, None).bpc, 10);
+        assert_eq!(link.output(0xc67d, 272_001, true, None).bpc, 8);
+    }
+
+    #[test]
     fn three_lane_links_use_blanking_and_the_sink_limit() {
         let mut link = HdmiLink {
             max_tmds_mhz: 340,
@@ -264,21 +291,33 @@ mod tests {
         };
         // Same pixel clock, different horizontal blanking. R580
         // _nv002453kms checks both audio and video on each attempt.
-        let rate = |t| link.output(340_001, false, Some((3840, t))).frl_rate;
+        let rate = |t| {
+            link.output(0xc67d, 340_001, false, Some((3840, t)))
+                .frl_rate
+        };
         assert_eq!(rate(4400), 1);
         assert_eq!(rate(4000), 2);
         let uhd = Some((3840, 4400));
-        let out = link.output(593_410, true, uhd);
+        let out = link.output(0xc67d, 593_410, true, uhd);
         assert_eq!((out.bpc, out.frl_rate), (8, 2));
         link.max_frl_rate = 1;
-        assert_eq!(link.output(593_410, false, uhd), HdmiOutput::default());
+        assert_eq!(
+            link.output(0xc67d, 593_410, false, uhd),
+            HdmiOutput::default()
+        );
         link.max_frl_rate = 6;
-        assert_eq!(link.output(593_410, true, uhd).frl_rate, 3);
-        assert_eq!(link.output(593_410, true, Some((3840, 3840))).bpc, 0);
+        assert_eq!(link.output(0xc67d, 593_410, true, uhd).frl_rate, 3);
+        assert_eq!(
+            link.output(0xc67d, 593_410, true, Some((3840, 3840))).bpc,
+            0
+        );
         // No uncompressed RGB8 solution for VIC 199, even at FRL6.
         let wide = Some((7680, 9000));
-        assert_eq!(link.output(1_800_000, false, wide).frl_rate, 6);
-        assert_eq!(link.output(2_373_620, true, wide), HdmiOutput::default());
+        assert_eq!(link.output(0xc67d, 1_800_000, false, wide).frl_rate, 6);
+        assert_eq!(
+            link.output(0xc67d, 2_373_620, true, wide),
+            HdmiOutput::default()
+        );
     }
 
     #[test]
@@ -413,11 +452,14 @@ mod tests {
             },
         };
         let line = Some((3840, 4400));
-        assert_eq!(sink.link.output(297_000, false, line).frl_rate, 1);
+        assert_eq!(sink.link.output(0xc67d, 297_000, false, line).frl_rate, 1);
         sinks.stage(1, sink);
         let fallback = sinks.finish(1, false);
-        assert_eq!(fallback.output(297_000, false, line), HdmiOutput::default());
-        assert_eq!(fallback.output(165_000, false, line).bpc, 8);
+        assert_eq!(
+            fallback.output(0xc67d, 297_000, false, line),
+            HdmiOutput::default()
+        );
+        assert_eq!(fallback.output(0xc67d, 165_000, false, line).bpc, 8);
         assert_eq!(sinks.sinks[0], sink);
         sinks.retry_pending(1);
         assert_eq!(sinks.finish(1, true), sink.link);

@@ -1527,7 +1527,7 @@ EXPORT_SYMBOL(nv_rs_nvkms_hdmi_sink);
 EXPORT_SYMBOL(nv_rs_nvkms_hdmi_retry);
 EXPORT_SYMBOL(nv_rs_nvkms_hdmi_hold);
 EXPORT_SYMBOL(nv_rs_nvkms_hdmi_finish);
-EXPORT_SYMBOL(nv_rs_nvkms_hdmi_mode_output);
+EXPORT_SYMBOL(nv_rs_nvkms_hdmi_mode_output_for_core);
 EXPORT_SYMBOL(nv_rs_nvkms_mode_validate);
 EXPORT_SYMBOL(nv_rs_nvkms_edid_name);
 EXPORT_SYMBOL(nv_rs_nvkms_edid_sync_limits);

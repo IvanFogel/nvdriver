@@ -3565,15 +3565,21 @@ pub extern "C" fn nv_rs_nvkms_hdmi_finish(
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn nv_rs_nvkms_hdmi_mode_output(
+pub extern "C" fn nv_rs_nvkms_hdmi_mode_output_for_core(
     link: nv_rs_core::nvkms::modes::HdmiLink,
     pixel_khz: u32,
     hdisplay: u32,
     htotal: u32,
     prefer_10: bool,
     gsp: bool,
+    core_class: u32,
 ) -> nv_rs_core::nvkms::modes::HdmiOutput {
-    link.output(pixel_khz, prefer_10, gsp.then_some((hdisplay, htotal)))
+    link.output(
+        core_class,
+        pixel_khz,
+        prefer_10,
+        gsp.then_some((hdisplay, htotal)),
+    )
 }
 
 #[unsafe(no_mangle)]
