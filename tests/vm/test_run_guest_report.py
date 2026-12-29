@@ -89,6 +89,30 @@ class GuestReportTests(unittest.TestCase):
         errors = self.run_fixture(no_qemu)
         self.assertTrue(any(error.startswith("cannot launch EDU guest:") for error in errors))
 
+    def test_invalid_guest_settings_replace_the_previous_report(self):
+        serial = self.report.with_name("vm-adapter-serial.log")
+        previous = self.report.read_bytes()
+        for setting, value in (("NV_RS_VM_RAM_MB", "0"), ("NV_RS_VM_ACCEL", "typo")):
+            with self.subTest(setting=setting):
+                serial.write_text("previous guest", encoding="utf-8")
+                self.report.write_bytes(previous)
+                launch = Mock(side_effect=AssertionError("unexpected guest command"))
+                env = {"NV_RS_VM_RAM_MB": "1024", "NV_RS_VM_ACCEL": "tcg"}
+                env[setting] = value
+                diagnostic = io.StringIO()
+                with patch.dict(os.environ, env), contextlib.redirect_stderr(diagnostic):
+                    errors = self.run_fixture(launch)
+                launch.assert_not_called()
+                self.assertIn(f"invalid {setting}", diagnostic.getvalue())
+                self.assertIn(diagnostic.getvalue().strip(), errors)
+                report = json.loads(self.report.read_text(encoding="utf-8"))
+                self.assertIsNone(report["exit_code"])
+                self.assertFalse(report["timeout"])
+                self.assertEqual(report["guest_results"], [])
+                self.assertEqual(report["command"], [])
+                self.assertEqual(report["inputs"], {})
+                self.assertEqual(serial.read_bytes(), b"")
+
     def test_nonzero_exit_without_guest_results_reports_process_diagnostics(self):
         for stderr in ("sudo: interactive authentication is required\n", ""):
             with self.subTest(stderr=stderr):
