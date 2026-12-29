@@ -90,7 +90,7 @@ def run_guest(R, O, options, build_busy=False):
     required_inputs = ()
     try:
         args, kernel, initrd = _guest_command(O, options)
-    except SystemExit as exc:
+    except (SystemExit, KeyError, OSError) as exc:
         # Keep the CLI diagnostic but replace the previous run's report and serial log.
         print(exc, file=sys.stderr)
         validation_errors.append(str(exc))
