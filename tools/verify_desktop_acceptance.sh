@@ -90,8 +90,10 @@ find_nvidia_drm_device() {
     if [ -n "${EXPECTED_RENDER_NODE:-}" ]; then
         # Match the character device number, including through /dev/dri/by-path links.
         [ -c "$EXPECTED_RENDER_NODE" ] || return 1
-        requested="$(stat -Lc '%Hr:%Lr' -- "$EXPECTED_RENDER_NODE")" || return 1
-        [[ "$requested" =~ ^[0-9]+:[0-9]+$ ]] || return 1
+        # Older GNU stat supports the hexadecimal device fields but not %Hr and %Lr.
+        requested="$(stat -Lc '%t:%T' -- "$EXPECTED_RENDER_NODE")" || return 1
+        [[ "$requested" =~ ^([0-9a-fA-F]{1,8}):([0-9a-fA-F]{1,8})$ ]] || return 1
+        requested="$((16#${BASH_REMATCH[1]})):$((16#${BASH_REMATCH[2]}))"
     fi
     for card in "${DRM_SYSFS_ROOT}"/card[0-9]*; do
         [ -e "$card" ] || continue

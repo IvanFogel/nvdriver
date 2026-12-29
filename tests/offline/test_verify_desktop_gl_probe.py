@@ -98,6 +98,19 @@ class GlProbeTests(unittest.TestCase):
             (root / "card1/device/drm/renderD129/dev").unlink()
             self.assertEqual(discover(alias).returncode, 1)
 
+    def test_render_device_numbers_are_hex_in_stat_and_decimal_in_sysfs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            node = _render_node(root, 0, "/dev/null")
+            (root / "card0/device/drm/renderD128/dev").write_text("226:138\n")
+            script = ("set -euo pipefail\nDRM_SYSFS_ROOT=$1 EXPECTED_RENDER_NODE=$2 EXPECTED_DRM_CARD=\n"
+                      'stat() { printf "%s\\n" "$device"; }\ndevice=$3\n'
+                      + FIND.group(0) + "\nfind_nvidia_drm_card\n")
+            for number, expected in (("e2:8a", "card0\n"), ("e2:8b", ""), ("?r:?r", ""), ("e2:", "")):
+                with self.subTest(number=number):
+                    result = _run_bash(script, tmp, str(node), number)
+                    self.assertEqual((result.returncode, result.stdout), (0 if expected else 1, expected))
+
     def test_expected_renderer_passes(self):
         self.assertEqual(self.run_probe(OK_PIXEL + "\ngles_result=PASS renderer=NVIDIA GeForce RTX 4060"), 0)
 
