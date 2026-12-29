@@ -3983,6 +3983,8 @@ struct nv_rs_kms_device {{
         bool hw_active;
         bool hw_detach_pending;
         bool hw_disable_cleanup_pending, hw_win_off, hw_win_off_unconfirmed;
+        bool hw_audio_active;
+        u32 hw_audio_cleanup_mask;
     }} heads[4];
 }};
 
@@ -4193,6 +4195,11 @@ static int hold_with_hpd(struct nv_rs_hdmi_sinks *s, u32 mask, bool hold, bool p
 
 #define __iomem
 struct nv_rs_kms_head_commit {{ u32 head, dpy_id, mode, connector_type; bool enable; }};
+static void kms_audio_disable_head(struct nv_rs_kms_device *dev, struct nv_rs_kms_head_state *hs, bool pre_modeset) {{
+    (void)dev;
+    assert(!pre_modeset && !hs->hw_audio_active && hs->hw_audio_cleanup_mask);
+    hs->hw_audio_cleanup_mask = 0U;
+}}
 static u32 hw_calls;
 static int kms_hw_commit_head(struct nv_rs_kms_device *dev,
                     const struct nv_rs_kms_head_commit *c, void **w, u32 *put) {{
@@ -4669,7 +4676,16 @@ int main(void) {{
     kms_hotplug_irq_trampoline((unsigned long)&dev, 0, queued.dpy_id);
     assert(!refreshed);
     assert(dev.dp_unplug_seq[13] == 3 && dev.dp_unplug_seq[2] == 1);
+    /* A rejected flip must retire pending audio cleanup on a detached
+     * head without disturbing the audio on an active one. */
+    dev.heads[0].hw_audio_cleanup_mask = 1U;
+    dev.heads[1].hw_audio_active = true;
+    dev.heads[1].hw_audio_cleanup_mask = 1U;
     assert(kms_commit_head(&dev, &queued) == -ESTALE && hw_calls == 1);
+    assert(!dev.heads[0].hw_audio_cleanup_mask);
+    assert(dev.heads[1].hw_audio_active && dev.heads[1].hw_audio_cleanup_mask == 1U);
+    dev.heads[1].hw_audio_active = false;
+    dev.heads[1].hw_audio_cleanup_mask = 0U;
     assert(!kms_hold_hdmi(&dev, queued.dpy_id, false, 0, 0, NULL));
     assert(!sample_drm_edid(&dev, queued.dpy_id, edid, sizeof(edid), &len));
     assert(!kms_hold_hdmi(&dev, queued.dpy_id, true, queued.dpy_id, 0, NULL));
