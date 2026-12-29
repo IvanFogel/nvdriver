@@ -11789,9 +11789,10 @@ static long nv_rs_modeset_query_disp(struct nv_rs_modeset_file *f,
 	mutex_lock(&f->lock);
 	dev = nv_rs_modeset_find_device_locked(f, req[0]);
 	if (dev) {
-		exists = true;
 		num_disps = dev->num_disps;
 		kms_dev = kms_dev_get(dev->kms_dev);
+		/* Removal can refuse the reference before it revokes the file slot. */
+		exists = kms_dev != NULL;
 	}
 	mutex_unlock(&f->lock);
 
