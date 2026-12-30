@@ -982,6 +982,23 @@ class DriverBenchTest(unittest.TestCase):
                 right = capture("nvidia_rs", {name: samples([median] * 4 + [p95])})
                 self.assertEqual(bench.metric_comparison(left, right, 0)[name][1], expected)
 
+    def test_compare_orders_mixed_samples_by_decimal_value(self):
+        name = "warm_context_cycle_us"
+        k = 10**18
+        # The float is stored as k+128 but its decimal representation is k+100.
+        middle = 1.0000000000000001e18
+        for rank, baseline, values in (
+            ("median", 110, [k + 110, middle, k + 120]),
+            ("p95", 75, [k + 80, k + 85, k + 90, k + 110, middle]),
+        ):
+            with self.subTest(rank=rank):
+                n = len(values)
+                left = capture("nvidia", {name: samples([k + baseline] * n)}, reps=n)
+                right = capture("nvidia_rs", {name: samples(values)}, reps=n)
+                bench.validate(left)
+                bench.validate(right)
+                self.assertEqual(bench.metric_comparison(left, right, 0)[name][1], "within noise")
+
     def test_compare_even_samples_keeps_the_exact_midpoint(self):
         name = "warm_context_cycle_us"
         left = capture("nvidia", {name: samples([102.4] * 4)}, reps=4)

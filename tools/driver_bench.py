@@ -1475,8 +1475,8 @@ def comparison_context(a, b):
 def comparison_stats(entry):
     # Compare decimal samples exactly at inclusive cutoffs. The saved float
     # midpoint of an even sample can already be on the wrong side of a tie.
-    ordered = sorted(row["value"] for row in entry["trials"] if "value" in row)
-    low, high, p95 = (Fraction(str(value)) for value in order_statistics(ordered))
+    ordered = sorted(Fraction(str(row["value"])) for row in entry["trials"] if "value" in row)
+    low, high, p95 = order_statistics(ordered)
     return (low + high) / 2, p95
 
 
