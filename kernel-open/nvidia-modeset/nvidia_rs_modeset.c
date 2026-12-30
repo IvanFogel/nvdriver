@@ -10383,14 +10383,10 @@ static int kms_hw_commit_head(struct nv_rs_kms_device *dev,
 		addr = base + commit->fb_offset;
 		if ((!is_vid && !commit->primary_dma_valid) || addr < base || (!is_vid && !(addr & ~0xfULL)))
 			return -EIO;
-	} else if (will_flip) {
-		/* EvoSetISOSurfaceAddressC3 needs a bound ContextDma. A raw
-		 * DMA address cannot replace it. UPDATE alone would leave
-		 * the old surface in use after DRM drops its reference. */
-		if (commit->primary_mem)
-			ctxdma = smp_load_acquire(&commit->primary_mem->rm_ctxdma_handle);
-		if (!ctxdma)
-			return -EIO;
+	} else if (will_flip && commit->primary_mem) {
+		/* Pre-C9 Windows need a bound ContextDma. Without one the
+		 * surface push is skipped, as before C9 existed in this path. */
+		ctxdma = smp_load_acquire(&commit->primary_mem->rm_ctxdma_handle);
 	}
 
 	/* Reserve Window pushbuffer space up front so Core modeset/cursor submission is never
@@ -10876,7 +10872,7 @@ static int kms_hw_commit_head(struct nv_rs_kms_device *dev,
 					NVDISP_WIN_SET_SURF_HI_ISO0, (u32)(addr >> 32));
 			nvdisp_pb_push1(&dev->win_pb[head], &dev->win_put[head],
 					NVDISP_WIN_SET_SURF_LO_ISO0, lo);
-		} else {
+		} else if (ctxdma) {
 			nvdisp_pb_push1(&dev->win_pb[head], &dev->win_put[head],
 					NVDISP_WIN_SET_CTX_DMA_ISO0, ctxdma);
 			nvdisp_pb_push1(&dev->win_pb[head], &dev->win_put[head],
