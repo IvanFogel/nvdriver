@@ -225,10 +225,27 @@ int main(void) {
 
     dev.caps.is_gsp_rm = true;
     dev.hdmi_changed = 0;
+    sequences = seen_mask = 0U;
     kms_hotplug_irq_trampoline((unsigned long)&dev, 0x0800U, 0x2000U);
+    assert(dev.hdmi_changed == 0x2800U);
+    assert(dev.dp_unplug_seq[13] == 2 && dev.dp_unplug_seq[11] == 0);
     run_work();
+    assert(sequences == 1U && seen_mask == 0x0800U);
     assert(event_mask == 0x0800U && dev.hdmi_changed == 0x2800U);
     assert(broadcasts == 4U && drm_events == 4U);
+
+    /* A classified HDMI output must skip DP AUX discovery even with no DP mask. */
+    dev.dp_dpy_mask = 0;
+    dev.hdmi_dpy_mask = 1U;
+    sequences = seen_mask = 0U;
+    kms_hotplug_irq_trampoline((unsigned long)&dev, 1U, 0U);
+    assert(hdmi_refresh_mask == 0U);
+    run_work();
+    assert(event_mask == 1U && hdmi_refresh_mask == 1U);
+    assert(sequences == 0U && seen_mask == 0U);
+    dev.hdmi.connected = 1U;
+    assert(kms_get_edid(&dev, 1U, edid, sizeof(edid), &len) == 0 && len == 128U);
+    assert(sequences == 1U && seen_mask == 1U);
 
     /* A refresh publishes with its AUX lock held, and a newer sample supersedes it. */
     struct nv_rs_kms_dp_sink slot = { .bw = 30U, .connected = true };

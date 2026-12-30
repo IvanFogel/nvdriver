@@ -3732,7 +3732,7 @@ Existing entries keep their original numbers.
 
 ### SD-4866c: foreign DMA-only direct commits rely on DRM registration bounds, and hardware cursor commits require `offsets[0] == 0`
 - **Stock:** 580.178.04 `nvidia-drm-fb.c:158-251`, `nvkms-kapi.c:2387-2395`, and `nvkms-surface.c:200-310` register every scannable FB (including cursors) as an `NVSurfaceEvo` carrying each plane's `rmObjectSizeInBytes` and `offset`, and `EvoSetCursorImage` programs the cursor surface's offset (`nvkms-evo3.c:6560-6685`).
-- **nvdriver:** `nv_rs_fb_create()` enforces 1 KiB offset alignment and full pitched extent (`height * effective_pitch <= size && offset <= size - extent`) against `obj->size` (and `sg_dma_len` for single-segment `SD-88` imports) at FB creation, and `kms_hw_commit_head()` re-validates full pitched extent whenever `commit->primary_mem != NULL`. A direct `kms_hw_commit_head()` carrying only `primary_dma_addr` without `primary_mem` has no backing-size field in `struct nv_rs_kms_head_commit` and relies on `nv_rs_fb_create()` having checked extent bounds. Because `kms_hw_push_cursor_core()` always programs the cursor allocation base without an offset word, `nv_rs_plane_atomic_check()` refuses hardware cursor FBs with `fb->offsets[0] != 0` with `-EINVAL`.
+- **nvdriver:** `nv_rs_fb_create()` enforces 1 KiB offset alignment and full pitched extent (`height * effective_pitch <= size && offset <= size - extent`) against `obj->size` (and `sg_dma_len` for single-segment `SD-88` imports) at FB creation, and `kms_hw_commit_head()` re-validates full pitched extent whenever `commit->primary_mem != NULL`. A direct `kms_hw_commit_head()` without `primary_mem` requires `primary_dma_valid` on C9 and later for Window scanout. It has no backing-size field in `struct nv_rs_kms_head_commit` and relies on `nv_rs_fb_create()` having checked extent bounds. Because `kms_hw_push_cursor_core()` always programs the cursor allocation base without an offset word, `nv_rs_plane_atomic_check()` refuses hardware cursor FBs with `fb->offsets[0] != 0` with `-EINVAL`.
 - **Why:** avoids expanding the cursor hardware commit ABI before non-zero cursor offsets are wired while preventing silent scanout of the wrong buffer offset when userspace supplies `offsets[0] != 0`.
 - **Stock's likely reason:** stock passes both primary and cursor scanout through registered `NVSurfaceEvo` descriptors that carry per-plane offset and allocation size uniformly.
 - **Suspect it when:** a client places a hardware cursor in a shared buffer at a non-zero 1 KiB-aligned `offsets[0]` and receives `-EINVAL` from atomic check, or an internal caller submits a raw `primary_dma_addr` commit bypassing `nv_rs_fb_create()`.
@@ -3859,13 +3859,18 @@ Existing entries keep their original numbers.
 - **nvdriver** starts with the DRM framebuffer format and the active RGB8 override. It can keep a
   10 bpc surface and send 8 bpc. For 10 bpc RGB over TMDS, it also enforces the 324 MHz pixel
   clock limit on the C6, C7, C9, CA, CB and CC display cores listed in R580 `nvkms-hal.c`.
-  This limit does not apply to FRL. On GSP it checks the DRM-selected EDID and the uncompressed
+  This limit does not apply to FRL. On GSP, advertising DC_30bit alone cannot enable
+  10 bpc on C3 or C5. Both lack `supportsHDMI10BPC` in R580 `nvkms-evo3.c`,
+  a separate requirement in `nvDpyIsHdmiDepth30Evo` (`nvkms-hdmi.c`).
+  On GSP it checks the DRM-selected EDID and the uncompressed
   RGB line budget with the minimum two-channel audio allowance. Other paths retain the legacy
   clock bands for four-lane FRL. This selector has no YCbCr or HDMI DSC fallback.
-  Before DRM publishes a selected EDID, a physical GSP HDMI connector allows
-  RGB8 over TMDS up to 340 MHz. A direct timing request cannot populate the
-  sink record. If a higher clock returns `-EBUSY`, probe the connector modes
-  before retrying. Programming still needs a sufficient, acknowledged link budget.
+  With an empty sink record, a physical GSP HDMI connector allows RGB8 over
+  TMDS up to 340 MHz. Standalone probes can populate the record from the physical
+  EDID. Once DRM takes ownership, raw reads cannot replace its selected EDID.
+  A direct timing request cannot populate the record. If a higher clock returns
+  `-EBUSY`, probe the connector modes before retrying. Programming still needs
+  a sufficient, acknowledged link budget.
   A valid EDID without a usable TMDS limit publishes the selector's default of
   340 MHz. This distinguishes a known limit from an empty slot or a failed SET
   even if the capability word sent to RM is zero in both cases.

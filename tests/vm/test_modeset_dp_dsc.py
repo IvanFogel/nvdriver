@@ -2,7 +2,6 @@
 
 from pathlib import Path
 import re
-import runpy
 import subprocess
 import sys
 import tempfile
@@ -19,6 +18,7 @@ if __package__:
         cc_cmd,
         extract_block,
     )
+    from .hdmi_helper import hdmi_abi, hdmi_lib, host_rustc
 else:
     from cc_helper import (
         KMS_FAIL_NOOP_STUB,
@@ -29,6 +29,7 @@ else:
         cc_cmd,
         extract_block,
     )
+    from hdmi_helper import hdmi_abi, hdmi_lib, host_rustc
 
 ROOT = Path(__file__).resolve().parents[2]
 MODESET_SOURCE = ROOT / "kernel-open/nvidia-modeset/nvidia_rs_modeset.c"
@@ -2671,39 +2672,6 @@ def commit_abi(drm):
         extract_block(drm, "struct nv_rs_drm_commit {", "};"),
         extract_function(drm, "static struct nv_rs_drm_commit *nv_rs_to_commit("),
     ))
-
-
-def hdmi_abi():
-    header = MODESET_SOURCE.with_name("nv_rs_kms_abi.h").read_text()
-    return "typedef uint16_t u16;\n" + extract_block(
-        header, "struct nv_rs_hdmi_link {", "bool prefer_10, bool gsp, u32 core_class);"
-    )
-
-
-def host_rustc():
-    builder = runpy.run_path(str(ROOT / "tools/ensure_host_rlibs.py"))
-    return builder["resolve_rustc"](None)
-
-
-def hdmi_lib(tmp):
-    # Exercise the actual Rust EDID parser and planner across the C ABI.
-    src = MODESET_FFI_SOURCE.read_text()
-    rustc = host_rustc()
-    libs = subprocess.check_output(
-        [sys.executable, "tools/ensure_host_rlibs.py", "--rustc", rustc], cwd=ROOT, text=True
-    ).strip()
-    lib = Path(tmp) / "libhdmi.a"
-    start = src.index("unsafe fn edid_bytes")
-    end = src.index("nv_rs_nvkms_mode_from_edid(", start)
-    functions = src[start:end].rsplit("#[unsafe", 1)[0]
-    subprocess.run(
-        [rustc, "--edition=2024", "-O", "--crate-type=staticlib",
-         "-L", f"dependency={libs}", "--extern", f"nv_rs_core={libs}/libnv_rs_core.rlib",
-         "-", "-o", lib],
-        # A rustup proxy also selects its toolchain from the working directory.
-        input=functions, text=True, cwd=ROOT, check=True,
-    )
-    return lib
 
 
 CLOSE_CHANNEL_FIELDS = r"""

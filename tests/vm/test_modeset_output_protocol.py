@@ -6,9 +6,9 @@ import tempfile
 import unittest
 
 if __package__:
-    from .cc_helper import cc_cmd, run_probe
+    from .cc_helper import KMS_FAIL_NOOP_STUB, cc_cmd, run_probe
 else:
-    from cc_helper import cc_cmd, run_probe
+    from cc_helper import KMS_FAIL_NOOP_STUB, cc_cmd, run_probe
 
 SOURCE = Path(__file__).resolve().parents[2] / "kernel-open/nvidia-modeset/nvidia_rs_modeset.c"
 MOCK = r'''
@@ -131,7 +131,7 @@ static int setup_link(u32 port, u32 rate) {
 '''
         dispatch += commit[guard_start:guard_end] + commit[proto_stmt_start:proto_stmt_end]
         dispatch += commit[branch_start:branch_end] + "return link_rc; }"
-        parts = (MOCK, defines, function("static u32 kms_sor_protocol_for_conn("),
+        parts = (MOCK, defines, KMS_FAIL_NOOP_STUB, function("static u32 kms_sor_protocol_for_conn("),
                  function("static u32 kms_query_or_protocol_gsp("),
                  function("static bool kms_hdmi_hpd_pending("), dispatch, CASES)
         with tempfile.TemporaryDirectory() as tmp:

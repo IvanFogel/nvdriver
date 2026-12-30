@@ -10315,7 +10315,7 @@ static int kms_hw_commit_head(struct nv_rs_kms_device *dev,
 		 * crop rect, 256B linear / 64B BL pitch alignment and caps, 1 KiB offset
 		 * alignment, and full pitched backing extent before modifying Core/Window
 		 * state. Direct DMA commits without primary_mem rely on DRM registration
-		 * bounds (stock divergence SD-4866c). */
+		 * bounds (stock divergence SD-4866c). C9+ also checks primary_dma_valid. */
 		u32 max_dim = nv_rs_surface_max_dim(dev->caps.window_channel_class);
 		struct nv_rs_surface_backing_meta meta = { 0 };
 		u64 min_row_bytes;
@@ -10567,9 +10567,11 @@ static int kms_hw_commit_head(struct nv_rs_kms_device *dev,
 			link_rc = kms_enable_hdmi_gsp(dev, commit->dpy_id, true, &hdmi_aux_held);
 			if (link_rc == 0) {
 				hdmi_enabled_by_commit = true;
-				if (kms_hdmi_hpd_pending(dev, commit->dpy_id))
+				if (kms_hdmi_hpd_pending(dev, commit->dpy_id)) {
+					kms_fail(0, "HDMI enable for display 0x%x aborted: sink observation changed during enable",
+						 commit->dpy_id);
 					link_rc = -EBUSY;
-				else if (sor_proto == NVDISP_SOR_PROTO_HDMI_FRL) {
+				} else if (sor_proto == NVDISP_SOR_PROTO_HDMI_FRL) {
 					if (!kms_train_hdmi_frl_gsp(dev, commit->dpy_id, hdmi.frl_rate))
 						link_rc = -EIO;
 					else if (kms_hdmi_hpd_pending(dev, commit->dpy_id))
