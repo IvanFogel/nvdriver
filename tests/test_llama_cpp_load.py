@@ -263,7 +263,7 @@ if os.environ.get('FIXTURE_EOS'):
                 self.assertIn("inference", " ".join(json.loads(result.stdout)["errors"]))
                 self.assertEqual(list(directory.glob("*.cache")), [])
         self.assertEqual(self.invoke("--run").returncode, 0)
-        self.assertEqual(self.invoke(*args, "--prompt-cache-dir", str(cache), env={"FIXTURE_EOS": "1"}).returncode, 0)
+        self.assertEqual(self.invoke(*args, "--prompt-cache-dir", str(cache / "eos"), env={"FIXTURE_EOS": "1"}).returncode, 0)
         self.assertEqual(self.invoke(*args, env={"FIXTURE_EOS": "1", "FIXTURE_STDOUT": marker}).returncode, 0)
         self.assertEqual(self.invoke(*args, env={"FIXTURE_STDOUT": "answer" + marker}).returncode, 0)
 
