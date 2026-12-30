@@ -5001,6 +5001,8 @@ static int kms_probe_connectors(struct nv_rs_kms_device *dev,
 
 	if (!dev->rm_disp_ready || probe_ok) {
 		/* Nonempty supported_mask implies a successful, still locked sample. */
+		if (supported_mask)
+			lockdep_assert_held(&dev->conn_probe_lock);
 		if (!supported_mask)
 			mutex_lock(&dev->conn_probe_lock);
 		dev->has_physical_connectors = (count > 0);

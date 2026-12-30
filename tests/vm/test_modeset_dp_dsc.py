@@ -4032,6 +4032,7 @@ static void kms_refresh_standalone_hdmi_locked(struct nv_rs_kms_device *dev, u32
 static void kms_recheck_hdmi_locked(struct nv_rs_kms_device *dev, u32 mask);
 
 #define pr_info(...) ((void)0)
+#define lockdep_assert_held(l) ((void)(l))
 {extract_function(source, "static int kms_dp_sink_index(")}
 {extract_function(source, "static u32 kms_dp_sink_begin_obs(")}
 {kms_fail_macro(source)}
