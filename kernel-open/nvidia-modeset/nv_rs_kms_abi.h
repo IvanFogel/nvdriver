@@ -439,7 +439,7 @@ void nv_rs_kms_boot_route(struct nv_rs_kms_device *dev, u32 *head,
 			  u32 *dpy, u32 *side_mask);
 
 /* v9 added backing layout metadata and v10 added map_bar1. v11 changes the EDID and HDMI
- * callbacks and uses head commit padding. Check the version
+ * callbacks and uses two head commit padding bytes. Check the version
  * even if the ops and commit sizes match. */
 #define NV_RS_KMS_ABI_VERSION      11U
 
