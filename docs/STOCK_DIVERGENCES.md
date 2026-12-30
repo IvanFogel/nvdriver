@@ -3914,9 +3914,12 @@ Existing entries keep their original numbers.
   If that hotplug interrupts an audio update, KMS clears the affected ELD
   and mutes the stream. Failed cleanup steps stay pending for retry. The old
   monitor's ELD cannot be trusted on a replacement at the same display ID.
-  An interrupt after the last check can still race submission. KMS rejects a primary
-  without a programmable Window address before changing Core or cursor state. Pre-C9
-  Windows require a bound ContextDma. DRM retains the programmed primary and
+  An interrupt after the last check can still race submission. KMS rejects a native
+  primary without a programmable Window address before changing Core or cursor
+  state. Pre-C9 Windows require a bound ContextDma even for system-memory fallback.
+  A direct DMA-only KMS request on those Windows still sends UPDATE without
+  programming a new address. DRM rejects those imports at plane check (SD-88).
+  DRM retains the programmed primary and
   cursor framebuffers across a failed submission. After an immediate flip
   times out waiting for Window consumption, it also retains the submitted pair and rejects
   further tearing flips on that head until a synchronous replacement or disable. Both

@@ -6749,26 +6749,48 @@ int main(void) {{
     assert(dev.hdmi_changed == enable_hpd && !hdmi_aux);
     assert(dev.heads[0].hw_active && dev.core_put != put);
 
-    /* An update without a programmable surface must leave the old
-     * image in place and report failure before submitting any work. */
+    /* Direct DMA-only commits on pre-C9 Windows still send UPDATE
+     * without address methods. DRM rejects these imports at plane check. */
     struct nv_rs_kms_mem_entry entry = {{
         .mem = {{ .size = 0x1000ULL + 10240ULL * 1440ULL }},
         .scanout_vram_valid = 1
     }};
     dev.win_ready[0] = true;
     dev.win_pb[0].cpu_va = &pb;
-    c.primary_mem = &entry.mem;
     c.fb_width = 2560; c.fb_height = 1440;
     c.fb_pitch = 10240;
-    put = dev.core_put;
-    u32 submitted = detach_kickoff_calls, before_win = dev.win_put[0];
+    win_pb_watch = &dev.win_pb[0];
     dev.caps.window_channel_class = 0xc67eU;
-    assert(kms_hw_commit_head(&dev, &c, NULL, NULL) == -EIO);
     c.primary_mem = NULL;
     c.primary_dma_addr = 0x10000U;
+    for (u32 valid = 0; valid <= 1; valid++) {{
+        c.primary_dma_valid = valid;
+        clear_logs();
+        assert(!kms_hw_commit_head(&dev, &c, NULL, NULL));
+        for (u32 i = 0; i < win_log_n; i++) {{
+            assert(win_log[i].m != NVDISP_WIN_SET_CTX_DMA_ISO0 && win_log[i].m != NVDISP_WIN_SET_OFFSET_ISO0);
+            assert(win_log[i].m != NVDISP_WIN_SET_SURF_HI_ISO0 && win_log[i].m != NVDISP_WIN_SET_SURF_LO_ISO0);
+        }}
+        assert(win_log_n && win_log[win_log_n - 1].m == NVDISP_WIN_UPDATE &&
+               win_log[win_log_n - 1].d == 1U && win_kick_put == win_log[win_log_n - 1].put);
+    }}
+
+    /* A native system-memory fallback needs a bound ContextDma even
+     * with a valid DMA mapping. Dimensions alone are no backing either. */
+    put = dev.core_put;
+    u32 submitted = detach_kickoff_calls, before_win = dev.win_put[0];
+    clear_logs();
+    c.primary_mem = &entry.mem;
+    c.primary_dma_valid = true;
     assert(kms_hw_commit_head(&dev, &c, NULL, NULL) == -EIO);
-    dev.caps.window_channel_class = 0xc97eU;
+    c.primary_dma_valid = false;
     c.primary_dma_addr = 0;
+    assert(kms_hw_commit_head(&dev, &c, NULL, NULL) == -EIO);
+    c.primary_mem = NULL;
+    assert(kms_hw_commit_head(&dev, &c, NULL, NULL) == -EIO);
+
+    /* C97E+ must reject an unusable address before submitting any work. */
+    dev.caps.window_channel_class = 0xc97eU;
     assert(kms_hw_commit_head(&dev, &c, NULL, NULL) == -EIO);
     c.primary_mem = &entry.mem;
     assert(kms_hw_commit_head(&dev, &c, NULL, NULL) == -EIO);
@@ -6783,6 +6805,7 @@ int main(void) {{
     c.primary_dma_addr = 15U; /* aligns down to zero */
     assert(kms_hw_commit_head(&dev, &c, NULL, NULL) == -EIO);
     c.fb_offset = 0x1000U;
+    assert(!win_log_n && !kick_log_n);
     assert(detach_kickoff_calls == submitted && dev.core_put == put && dev.win_put[0] == before_win);
     c.primary_dma_addr = 0;
     window_lo = 0;

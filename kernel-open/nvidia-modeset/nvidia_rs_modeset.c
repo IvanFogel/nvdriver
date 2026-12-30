@@ -10383,10 +10383,18 @@ static int kms_hw_commit_head(struct nv_rs_kms_device *dev,
 		addr = base + commit->fb_offset;
 		if ((!is_vid && !commit->primary_dma_valid) || addr < base || (!is_vid && !(addr & ~0xfULL)))
 			return -EIO;
-	} else if (will_flip && commit->primary_mem) {
-		/* Pre-C9 Windows need a bound ContextDma. Without one the
-		 * surface push is skipped, as before C9 existed in this path. */
-		ctxdma = smp_load_acquire(&commit->primary_mem->rm_ctxdma_handle);
+	} else if (will_flip) {
+		/* Only direct DMA-only requests skip the address methods on
+		 * pre-C9 Windows. A native framebuffer can fall back to system
+		 * memory without a bound ContextDma. UPDATE alone would let
+		 * DRM retire the previous surface without replacing it. */
+		if (!have_backing)
+			return -EIO;
+		if (commit->primary_mem) {
+			ctxdma = smp_load_acquire(&commit->primary_mem->rm_ctxdma_handle);
+			if (!ctxdma)
+				return -EIO;
+		}
 	}
 
 	/* Reserve Window pushbuffer space up front so Core modeset/cursor submission is never
