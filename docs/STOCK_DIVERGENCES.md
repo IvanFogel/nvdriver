@@ -2984,8 +2984,8 @@ Existing entries keep their original numbers.
 - **Why:** Match `drm_format_info_plane_width` and `drm_format_info_plane_height`.
   DRM registration must account for the entire last sample and row, even when
   scanout uses a shorter source rectangle.
-- **Stock's likely reason:** Its validation concerns the fetch rectangle, which
-  must have even height for vertical decimation.
+- **Stock's likely reason:** The comment in `nvkms-surface.c:288–290`
+  says vertical decimation requires an even source fetch height.
 - **Suspect it when:** A 65×33 P010 framebuffer needs 33 UV pairs (132 bytes)
   in each of 17 rows. With a 256-byte pitch and no offset the scannable plane
   needs 4352 bytes. A non-scanout import needs 4228 bytes through the last

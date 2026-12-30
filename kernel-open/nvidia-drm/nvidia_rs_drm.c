@@ -5058,8 +5058,8 @@ static struct drm_framebuffer *nv_rs_fb_create(
 		return ERR_PTR(-EINVAL);
 
 	for (i = 0; i < num_planes; i++) {
-		/* Size complete DRM samples and rows, including partial chroma
-		 * blocks (SD-3323). Subtract first to avoid rounding overflow. */
+		/* Size whole chroma samples and rows (stock divergence SD-3323).
+		 * Subtract first to avoid rounding overflow. */
 		planes[i].width = i ? 1U + (mode_cmd->width - 1U) / fmt_info->hsub : mode_cmd->width;
 		planes[i].height = i ? 1U + (mode_cmd->height - 1U) / fmt_info->vsub : mode_cmd->height;
 
