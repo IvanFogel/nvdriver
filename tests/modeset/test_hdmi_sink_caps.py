@@ -13,7 +13,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT / "tests/vm") not in sys.path:
     sys.path.insert(0, str(ROOT / "tests/vm"))
-from cc_helper import KMS_DP_SLEEP_RESTORE_STUBS, cc_cmd, run_probe  # noqa: E402
+from cc_helper import KMS_DP_SLEEP_RESTORE_STUBS, cc_cmd, extract_block, run_probe  # noqa: E402
 from hdmi_helper import hdmi_abi, hdmi_lib  # noqa: E402
 
 MODESET_DIR = ROOT / "kernel-open/nvidia-modeset"
@@ -221,7 +221,6 @@ static u32 kms_rm_control(u32 client, u32 object, u32 cmd, void *params, u32 siz
 }
 
 /* Stubs for DP-only paths inside kms_validate_mode_locked (never called for HDMI). */
-static bool nvdisp_fourcc_is_10bpc(u32 fmt) { return fmt == 0x30335241U; /* AR30 */ }
 static bool ca_use_rgb8(const struct nv_rs_kms_device *d, u32 dpy, u32 ct) {
     (void)d; (void)dpy; (void)ct; return false;
 }
@@ -430,7 +429,7 @@ static int validate(struct nv_rs_kms_device *dev, u32 clock, bool ten, bool conf
     };
     struct nv_rs_hdmi_output out = { 0 };
     int rc = kms_validate_output_bpc_locked(dev, 0x2000, NV_RS_KMS_CONN_HDMI, 0,
-                                            &mode, ten ? 0x30335241 : 0x34325241,
+                                            &mode, ten ? NV_DRM_FMT_ABGR2101010 : NV_DRM_FMT_ARGB8888,
                                             NULL, confirmed, &out);
     return rc ? rc : (int)out.bpc;
 }
@@ -449,6 +448,37 @@ static void recheck(struct nv_rs_kms_device *dev, u32 plugs)
     mutex_unlock(&dev->conn_probe_lock);
 }
 
+/* #5330. A 148.5 MHz 1080p60 timing is below the display core's
+ * 324 MHz cap. The sink still needs DC_30bit for deep RGB on the wire. */
+static void check_1080p_depth(struct nv_rs_kms_device *dev, u32 id)
+{
+    static const u32 formats[] = { NV_DRM_FMT_ABGR2101010, NV_DRM_FMT_ABGR16161616F };
+    struct nv_rs_kms_mode_timings mode = {
+        .pixel_clock_khz = 148500, .hdisplay = 1920, .htotal = 2200,
+        .vdisplay = 1080, .vtotal = 1125,
+    };
+    /* HDMI Licensing VSDB only. Vary just the DC_30bit flag and checksum. */
+    u8 *ext = mock_edid + 128;
+    const u8 cta[] = { 2, 3, 11, 0, 0x66, 3, 0x0c, 0, 0x10, 0, 0 };
+
+    assert(NV_DRM_FMT_ABGR16161616F == 0x48344241U); /* AB4H */
+    init_base_edid(mock_edid, 1);
+    memcpy(ext, cta, sizeof(cta));
+    mock_edid_len = 256;
+    for (u32 dc30 = 0; dc30 <= 1; dc30++) {
+        ext[10] = dc30 << 4;
+        finalize_edid_block(ext);
+        recheck(dev, id);
+        check_caps(0);
+        for (u32 i = 0; i < ARRAY_SIZE(formats); i++) {
+            struct nv_rs_hdmi_output out = { 0 };
+            assert(!kms_validate_output_bpc_locked(dev, id, NV_RS_KMS_CONN_HDMI, 0,
+                                                    &mode, formats[i], NULL, true, &out));
+            assert(out.source_10bpc && !out.frl_rate && out.bpc == (dc30 ? 10U : 8U));
+        }
+    }
+}
+
 /* #5036. Exercise the cap through validation, with both a synthetic deep-color
  * EDID and the selected transport. A high-rate FRL link can still carry 10 bpc. */
 static void expect_link(struct nv_rs_kms_device *dev, u32 clock, u32 bpc, bool frl)
@@ -458,7 +488,7 @@ static void expect_link(struct nv_rs_kms_device *dev, u32 clock, u32 bpc, bool f
     };
     struct nv_rs_hdmi_output out = { 0 };
     assert(!kms_validate_output_bpc_locked(dev, 0x2000U, NV_RS_KMS_CONN_HDMI, 0,
-                                            &mode, 0x30335241U, NULL, true, &out));
+                                            &mode, NV_DRM_FMT_ABGR2101010, NULL, true, &out));
     assert(out.bpc == bpc && !!out.frl_rate == frl);
 }
 
@@ -536,6 +566,7 @@ int main(void)
     dev.hdmi_dpy_mask = connected = id;
     dev.caps.core_channel_class = 0xc67dU;
     dev.caps.max_sors = 4U;
+    check_1080p_depth(&dev, id);
     init_base_edid(mock_edid, 1U);
     write_cta_hf_vsdb(mock_edid + 128, 1U, 120U, 0x80U, 0x00U, false, 0U, false);
     mock_edid_len = 256U;
@@ -821,7 +852,7 @@ struct nv_rs_dp_dsc_plan { u32 dsc_enabled, link_bw, lane_count; };
 struct nv_rs_kms_head_state {
     bool hw_active, hw_detach_pending, hw_disable_cleanup_pending, hw_win_off, hw_win_off_unconfirmed;
     bool hw_dsc_enabled, hw_10bpc, hw_audio_active;
-    u32 hw_dpy_id, hw_sor, hw_sor_proto, hw_fb_format, hw_cursor_w;
+    u32 hw_dpy_id, hw_sor, hw_sor_proto, hw_cursor_w;
     u64 hw_cursor_handle_id;
     struct nv_rs_kms_mode_timings hw_mode;
     struct nv_rs_hdmi_output hw_hdmi;
@@ -933,7 +964,6 @@ static bool kms_audio_returns(const struct nv_rs_kms_head_state *hs, u32 dpy_id,
     u32 cur_dpy = hs->hw_audio_active ? hs->hw_audio_dpy_id : hs->hw_audio_cleanup_dpy_id;
     return audio_returns && cur_dpy == dpy_id;
 }
-static bool nvdisp_fourcc_is_10bpc(u32 f) { return f == 0x30335241U; }
 static u32 nvdisp_fourcc_to_hw_fmt(u32 c, u32 f) { (void)c; (void)f; return 0xcfU; }
 static bool ca_use_rgb8(const struct nv_rs_kms_device *d, u32 dpy, u32 ct) { (void)d; (void)dpy; (void)ct; return false; }
 static bool ca_check_route(const struct nv_rs_kms_device *d, u32 dpy, u32 h) { (void)d; (void)dpy; (void)h; return false; }
@@ -1211,6 +1241,12 @@ int main(void)
 """
 
 
+def hdmi_header(template: str, source: str) -> str:
+    formats = extract_block(source, "#define NV_FOURCC(", "\n\n")
+    depth = extract_function(source, "static bool nvdisp_fourcc_is_10bpc(")
+    return template.replace("/* HDMI ABI */", "\n".join([hdmi_abi(), formats, depth]))
+
+
 class HdmiSinkCapsTests(unittest.TestCase):
     def test_hdmi_scds_parsing_packing_and_scrambling_mode_filter(self) -> None:
         source = MODESET_SOURCE.read_text()
@@ -1239,7 +1275,7 @@ class HdmiSinkCapsTests(unittest.TestCase):
                 "static int kms_validate_output_bpc_locked(",
             )
         ]
-        header = HARNESS_HEADER.replace("/* HDMI ABI */", hdmi_abi())
+        header = hdmi_header(HARNESS_HEADER, source)
         program = "\n\n".join([header, *funcs, TEST_MAIN])
         with tempfile.TemporaryDirectory() as tmp:
             probe = Path(tmp) / "hdmi_sink_caps_probe"
@@ -1283,7 +1319,7 @@ class HdmiSinkCapsTests(unittest.TestCase):
                 "static int kms_hw_commit_head(",
             )
         ]
-        header = COMMIT_HARNESS_HEADER.replace("/* HDMI ABI */", hdmi_abi())
+        header = hdmi_header(COMMIT_HARNESS_HEADER, source)
         header = header.replace("__KMS_DP_SLEEP_RESTORE_STUBS__", KMS_DP_SLEEP_RESTORE_STUBS)
         program = "\n\n".join([header, *funcs, COMMIT_TEST_MAIN])
         with tempfile.TemporaryDirectory() as tmp:
