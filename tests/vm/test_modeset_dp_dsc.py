@@ -3865,6 +3865,9 @@ int main(void) {{
         )
         harness = f"""
 #include <assert.h>
+/* The kernel accepts a one-argument static_assert. C11 needs a message. */
+#undef static_assert
+#define static_assert(expr) _Static_assert((expr), #expr)
 #include <errno.h>
 #include <stdlib.h>
 #include <pthread.h>
@@ -9060,7 +9063,6 @@ typedef int32_t s32;
 #define pr_warn(...) ((void)0)
 #define pr_warn_ratelimited pr_warn
 #define pr_info pr_warn
-static inline int kms_fail(int rc, const char *fmt, ...) {{ (void)fmt; return rc; }}
 static int nv_rs_modeset_owner_lock, nv_rs_kms_lock;
 static int *tracked_commit_lock = NULL;
 static u32 commit_lock_acquires = 0U;
