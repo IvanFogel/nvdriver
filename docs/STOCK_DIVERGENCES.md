@@ -3387,9 +3387,9 @@ Existing entries keep their original numbers.
   (`nvkms-flip.c:1078-1180`) asks RM for up to 0.5 s whether methods are pending and then forces the channel idle.
 - **nvdriver:** after the window-off of a head that loses its primary framebuffer, the commit waits until the channel has
   read its methods (at least 40 ms) and until the armed surface in the window's user area is zero (at least 100 ms).
-  On a timeout it returns `-ETIMEDOUT`. DRM retains potentially visible buffers (SD-2119b). Until the window-off is
-  confirmed or a new surface is sent, every later commit that keeps the head on without a surface waits again, cursor
-  moves included: a head whose window is stuck feels frozen. A detach of the head waits for the window too, in a commit
+  On a timeout it returns `-ETIMEDOUT`. DRM retains potentially visible buffers and blocks new primary surfaces
+  until the clear or a head disable succeeds (SD-2119b). Every later commit that keeps the head on without a surface
+  waits again for an outstanding clear, including cursor moves. A detach of the head waits for the window too, in a commit
   with the commit lock held, and goes on after a timeout (SD-89).
 - **Why:** the armed state answers the question directly, without an RPC, and the methods being read does not mean that
   they took effect.
@@ -3919,16 +3919,16 @@ Existing entries keep their original numbers.
   state. Pre-C9 Windows require a bound ContextDma even for system-memory fallback.
   A direct DMA-only KMS request on those Windows still sends UPDATE without
   programming a new address. DRM rejects those imports at plane check (SD-88).
-  DRM retains the programmed primary and
-  cursor framebuffers across a failed submission. After an immediate flip
-  times out waiting for Window consumption, it also retains the submitted pair and rejects
-  further tearing flips on that head until a synchronous replacement or disable. Both
-  pairs retire after a replacement, a confirmed Window clear or a head disable completes.
-  If a Window clear times out (SD-53), keep the cursor submitted before that wait.
-  A later commit without a primary confirms the previous clear before sending a different
-  cursor. A failed HDMI flip signals an error
-  on the requested out-fence, delivers the event and schedules a bad link status and
-  hotplug notification.
+  DRM retains the programmed primary and cursor framebuffers across a failed submission.
+  If an immediate flip times out, DRM also retains the submitted pair. If a Window clear
+  times out (SD-53), DRM retains the cursor sent before that wait. Vblank alone cannot
+  confirm that the Window consumed a queued flip. Until a clear or head disable succeeds,
+  DRM rejects primary flips on that head (`-EINVAL` for tearing, `-EBUSY` otherwise).
+  An explicit modeset with the connector attached can retry the same timing by disabling
+  the head first. A failed disable keeps the references pinned. A later commit without a
+  primary confirms the previous clear before sending a different cursor.
+  A failed flip signals an error on the requested out-fence and delivers the event.
+  HDMI also schedules a bad link status and hotplug notification.
   A queued flip rechecks for a failure after waiting on older work. Only a successful
   modeset can clear the failure. It can also complete before the deferred
   notification runs. An event alone cannot tell a client whether that frame

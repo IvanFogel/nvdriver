@@ -2226,6 +2226,17 @@ int main(void) {
     assert(nv_rs_crtc_atomic_check(&crtc, &request.base) == 0);
     assert(mock_validate_calls == 0U);
 
+    /* Reject an unconfirmed clear even when the primary is inherited.
+     * Dropping the primary must still be able to finish the clear. */
+    crtc.nv.timed_out.off_pending = true;
+    mock_new_ps = NULL;
+    assert(nv_rs_crtc_atomic_check(&crtc, &request.base) == -EBUSY);
+    struct drm_plane_state clear = {0};
+    mock_new_ps = &clear;
+    assert(!nv_rs_crtc_atomic_check(&crtc, &request.base));
+    crtc.nv.timed_out.off_pending = false;
+    mock_new_ps = &ps8;
+
     /* An EDID change can invalidate even a same-format HDMI page flip.
      * Reject before the atomic helper swaps state. */
     mock_nv_dev.connectors[0].info.type = 2U;
@@ -2375,6 +2386,13 @@ int main(void) {
     int fence = 0;
     struct drm_pending_vblank_event event = { .base.fence = &fence };
     port->base.dev = &ddev;
+    /* A rejected DP flip reports the error through its out-fence without
+     * setting the HDMI link status. Keep the ordinary vblank event. */
+    st.event = &event;
+    nv_rs_crtc_finish_flip(&crtc, &st, port, -EBUSY, false);
+    assert(!st.event && fence == -EBUSY && armed == 1 && !sent);
+    assert(!port->hdmi_failed && !port->hdmi_status_work.queued);
+    armed = fence = 0;
     st.event = &event;
     nv_rs_crtc_finish_flip(&crtc, &st, port, -ESTALE, true);
     assert(!st.event && sent == 1 && !armed && last_fence == -ESTALE);
@@ -2926,6 +2944,7 @@ fn main() {{
                 commit_abi(drm_source),
                 drm_route_abi(drm_source),
                 DRM_CLOCK_TEST_OPS,
+                extract_function(drm_source, "static bool nv_rs_window_unconfirmed("),
                 extract_function(drm_source, "static bool nv_rs_conn_snapshot_eld_locked("),
                 extract_function(drm_source, "static void nv_rs_conn_snapshot_route("),
                 extract_function(drm_source, "static void nv_rs_conn_get_route_info("),
@@ -3057,6 +3076,10 @@ int main(void)
 
     /* Recovery disables and enables the same head in one atomic state. */
     flip.hdmi_modeset = true;
+    /* The modeset flag does not make the preceding failed disable safe. */
+    assert(nv_rs_crtc_submit(&crtc, &req.base, &kms, &flip, &b, NULL, &port) == -EBUSY);
+    nv_rs_atomic_commit_tail(&req.base);
+    assert(a.refs && cursor.refs && pending.refs && pending_cursor.refs && !b.refs);
     assert(!nv_rs_crtc_submit(&crtc, &req.base, &kms, &off, NULL, NULL, NULL));
     assert(!nv_rs_crtc_submit(&crtc, &req.base, &kms, &flip, &b, NULL, &port));
     assert(a.refs == 1 && cursor.refs == 1 && b.refs == 1);
@@ -3066,8 +3089,7 @@ int main(void)
     assert(!a.refs && !cursor.refs && b.refs == 1);
 
     /* A second tearing flip cannot overwrite the unconfirmed pair even
-     * on a head without HDMI link status. Only a Window update can
-     * restore the original primary and retire the timed-out one. */
+     * on a head without HDMI link status. */
     flip.connector_type = 0;
     flip.hdmi_modeset = false;
     flip.tearing = true;
@@ -3104,13 +3126,25 @@ int main(void)
     assert(!a.refs && !cursor.refs && b.refs == 1 && pending_cursor.refs == 1);
     assert(!off_cursor.refs);
 
+    /* A clear alone can time out. A new primary must not bypass the wait
+     * or release the still-visible primary and either possible cursor. */
+    flip.primary_dma_addr = false;
+    kms.rc = -ETIMEDOUT;
+    assert(nv_rs_crtc_submit(&crtc, &req.base, &kms, &flip, NULL, &off_cursor, NULL) == -ETIMEDOUT);
+    nv_rs_atomic_commit_tail(&req.base);
+    flip.primary_dma_addr = true;
+    kms.rc = 0;
+    assert(nv_rs_crtc_submit(&crtc, &req.base, &kms, &flip, &a, NULL, NULL) == -EBUSY);
+    nv_rs_atomic_commit_tail(&req.base);
+    assert(!a.refs && off_cursor.refs == 1 && b.refs == 1 && pending_cursor.refs == 1);
+
     /* A confirmed removal can retire the primary without a full CRTC
      * disable. The cursor stays visible and owns its reference. */
     flip.primary_dma_addr = false;
     assert(!nv_rs_crtc_submit(&crtc, &req.base, &kms, &flip, NULL, &pending_cursor, NULL));
     assert(b.refs);
     nv_rs_atomic_commit_tail(&req.base);
-    assert(!b.refs && pending_cursor.refs == 1);
+    assert(!b.refs && !off_cursor.refs && pending_cursor.refs == 1);
     assert(!nv_rs_crtc_submit(&crtc, &req.base, &kms, &off, NULL, NULL, NULL));
     nv_rs_atomic_commit_tail(&req.base);
     assert(!b.refs && !pending_cursor.refs);
@@ -6350,7 +6384,15 @@ int main(void) {{
                 c.primary_mem = NULL;
                 c.fb_width = c.fb_height = c.fb_pitch = 0U;
             }}
-            /* So does a disable and a modeset without a framebuffer: neither gives the window a surface. */
+            /* Losing the supported connector mask cannot confirm a clear or
+             * a disable while the hardware head is still scanning out. */
+            dev.has_physical_connectors = false;
+            assert(dev.heads[0].hw_active);
+            assert(kms_hw_commit_head(&dev, &c, NULL, NULL) == -EIO);
+            c.enable = 0U;
+            assert(kms_hw_commit_head(&dev, &c, NULL, NULL) == -EIO);
+            dev.has_physical_connectors = true;
+            /* A disable and a modeset without a framebuffer leave the window off. */
             c.enable = 0U;
             assert(kms_hw_commit_head(&dev, &c, NULL, NULL) == 0);
             c.enable = 1U;

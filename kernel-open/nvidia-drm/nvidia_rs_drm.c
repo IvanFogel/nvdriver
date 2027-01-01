@@ -5862,6 +5862,11 @@ static bool nv_rs_boot_topology_valid(u32 active, u32 boot, u32 sides,
 			   !(active & ~(sides | boot)));
 }
 
+static bool nv_rs_window_unconfirmed(struct nv_rs_drm_crtc *crtc)
+{
+	return READ_ONCE(crtc->timed_out.primary) || READ_ONCE(crtc->timed_out.off_pending);
+}
+
 static int nv_rs_drm_atomic_check(struct drm_device *dev,
 				  nv_rs_drm_atomic_state_t *state)
 {
@@ -5875,7 +5880,8 @@ static int nv_rs_drm_atomic_check(struct drm_device *dev,
 	 * updates also leave allow_modeset true, so require that the commit
 	 * carries an attached new connector state (SETCRTC, in-kernel restore,
 	 * and atomic modesets do; plane-only updates do not) and is not a
-	 * legacy cursor update before marking mode_changed. */
+	 * legacy cursor update before marking mode_changed. A timed-out
+	 * Window also needs the disable part of a modeset (SD-2119b). */
 	if (state->allow_modeset && !state->legacy_cursor_update) {
 		for (i = 0; i < nv_dev->num_heads; i++) {
 			struct drm_crtc *crtc = &nv_dev->crtcs[i].base;
@@ -5893,7 +5899,8 @@ static int nv_rs_drm_atomic_check(struct drm_device *dev,
 						state, &nv_conn->base);
 
 				if (conn_st && conn_st->crtc == crtc &&
-				    nv_rs_conn_route_needs_modeset(nv_conn, cs)) {
+				    (nv_rs_conn_route_needs_modeset(nv_conn, cs) ||
+				     nv_rs_window_unconfirmed(&nv_dev->crtcs[i]))) {
 					cs->mode_changed = true;
 					break;
 				}
@@ -6340,8 +6347,7 @@ static int nv_rs_crtc_atomic_check_kms(struct drm_crtc *crtc,
 	}
 	if (crtc_state->async_flip &&
 	    (drm_atomic_crtc_needs_modeset(crtc_state) ||
-	     READ_ONCE(to_nv_crtc(crtc)->timed_out.primary) ||
-	     READ_ONCE(to_nv_crtc(crtc)->timed_out.off_pending)))
+	     nv_rs_window_unconfirmed(to_nv_crtc(crtc))))
 		return -EINVAL;
 	if (!crtc_state->enable)
 		return 0;
@@ -6352,23 +6358,22 @@ static int nv_rs_crtc_atomic_check_kms(struct drm_crtc *crtc,
 		return -EINVAL;
 	if (crtc_state->active) {
 		struct nv_rs_drm_device *nv_dev = to_nv_drm_dev(crtc->dev);
+		struct drm_plane_state *ps = crtc->primary ?
+			drm_atomic_get_new_plane_state(state, crtc->primary) : NULL;
 		bool will_promote = drm_atomic_crtc_needs_modeset(crtc_state);
 		u32 ci;
 
 		if (nv_rs_drm_pclk_exceeds_31bit_limit(nv_dev,
 						       crtc_state->adjusted_mode.clock))
 			return -EINVAL;
+		if (!ps && crtc->primary)
+			ps = crtc->primary->state;
 		if (crtc_state->async_flip) {
-			struct drm_plane_state *aps = crtc->primary ?
-				drm_atomic_get_new_plane_state(state, crtc->primary) : NULL;
-
 			/* without `kms` the removal may be giving the backing's KMS memory back: nothing to look at
 			 * and nothing to flip to */
 			if (!kms)
 				return -ENODEV;
-			if (!aps && crtc->primary)
-				aps = crtc->primary->state;
-			if (!nv_rs_async_flip_fb_programmable(nv_dev, aps))
+			if (!nv_rs_async_flip_fb_programmable(nv_dev, ps))
 				return -EINVAL;
 		}
 
@@ -6412,15 +6417,8 @@ static int nv_rs_crtc_atomic_check_kms(struct drm_crtc *crtc,
 
 			/* DP format-only updates keep the previous OR depth (SD-1964c).
 			 * HDMI can change link depth or rate for the same mode. */
-			if (crtc->primary) {
-				struct drm_plane_state *ps =
-					drm_atomic_get_new_plane_state(state, crtc->primary);
-
-				if (!ps)
-					ps = crtc->primary->state;
-				if (ps && ps->fb && ps->fb->format)
-					fb_format = ps->fb->format->format;
-			}
+			if (ps && ps->fb && ps->fb->format)
+				fb_format = ps->fb->format->format;
 			if (nv_cs->has_route_snapshot) {
 				struct nv_rs_drm_connector *conn =
 					&nv_dev->connectors[nv_cs->route_conn_idx];
@@ -6485,6 +6483,11 @@ static int nv_rs_crtc_atomic_check_kms(struct drm_crtc *crtc,
 			}
 			nv_cs->hdmi = hdmi;
 		}
+		/* A clear waits for the Window. A normal primary flip only
+		 * queues the update, even if it reuses the original buffer. */
+		if (ps && ps->fb && !drm_atomic_crtc_needs_modeset(crtc_state) &&
+		    nv_rs_window_unconfirmed(to_nv_crtc(crtc)))
+			return -EBUSY;
 	}
 	return 0;
 }
@@ -6632,10 +6635,12 @@ static int nv_rs_crtc_submit(struct nv_rs_drm_crtc *crtc, nv_rs_drm_atomic_state
 	if (conn && commit->connector_type == NV_RS_KMS_CONN_HDMI &&
 	    !commit->hdmi_modeset && READ_ONCE(conn->hdmi_failed))
 		return -EINVAL;
-	/* One unresolved immediate update per head. Recheck under
-	 * cursor_lock in case the timeout followed atomic_check. */
-	if (commit->tearing && (pending->primary || pending->off_pending))
-		return -EINVAL;
+	/* A timeout can follow atomic_check, or a modeset disable can fail.
+	 * Vblank does not confirm that the Window consumed a queued flip.
+	 * Keep both possible scanouts until a clear or disable succeeds
+	 * under cursor_lock (stock divergence SD-2119b). */
+	if ((pending->primary || pending->off_pending) && (commit->tearing || primary))
+		return commit->tearing ? -EINVAL : -EBUSY;
 
 	for (tries = 0; tries < 3; tries++) {
 		rc = nv_kms.commit_head(kms, commit);
@@ -6664,8 +6669,7 @@ static int nv_rs_crtc_submit(struct nv_rs_drm_crtc *crtc, nv_rs_drm_atomic_state
 		return rc;
 	}
 
-	/* A later successful commit without a primary has now waited for
-	 * the earlier clear to take effect too (SD-53). */
+	/* KMS has confirmed the Window clear (SD-53) or detached the head. */
 	if (pending->primary || pending->off_pending) {
 		nv_rs_to_commit(state)->retired_timeout[crtc->head] = *pending;
 		WRITE_ONCE(pending->primary, NULL);
@@ -6975,10 +6979,10 @@ static void nv_rs_crtc_finish_flip(struct drm_crtc *crtc, struct drm_crtc_state 
 
 	/* After swap_state the flip event must retire even on failure. It
 	 * has no errno field. Fail OUT_FENCE_PTR before DRM signals it and
-	 * notify event-only clients via link-status and a hotplug uevent
+	 * notify HDMI event-only clients via link-status and a hotplug uevent
 	 * (stock divergence SD-2119b). */
 	spin_lock_irqsave(&crtc->dev->event_lock, flags);
-	if (failed && event->base.fence)
+	if (rc && event->base.fence)
 		dma_fence_set_error(event->base.fence, rc);
 	if (failed || (state->async_flip && !rc))
 		drm_crtc_send_vblank_event(crtc, event);

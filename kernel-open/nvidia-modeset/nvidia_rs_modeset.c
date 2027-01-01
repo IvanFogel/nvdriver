@@ -10179,20 +10179,21 @@ static int kms_hw_commit_head(struct nv_rs_kms_device *dev,
 	bool needs_modeset, cursor_changed, win_usable, will_flip, win_off;
 	bool have_backing, have_surface, audio_returns;
 
+	if (head >= NV_RS_KMS_MAX_HEADS)
+		return -EINVAL;
+	hs = &dev->heads[head];
 	if (dev->rm_disp_ready && !dev->connector_probe_ok && !dev->has_physical_connectors)
 		return -EIO;
+	/* A probe can lose the connector mask while scanout is still active.
+	 * The virtual path cannot confirm a Window clear or detach (SD-2119b). */
 	if (!dev->disp_bar0 || !dev->has_physical_connectors)
-		return 0;
+		return hs->hw_active || hs->hw_detach_pending ? -EIO : 0;
 	/* On a GPU with real connectors nothing below can be submitted without the
 	 * core channel, so a failed core initialization must not turn every commit
 	 * into a silent success: userspace would wait for a vblank for a frame the
 	 * hardware never received. */
-	if (!dev->hw_channels_ready)
+	if (!dev->hw_channels_ready || !dev->core_pb.cpu_va)
 		return -EIO;
-	if (head >= NV_RS_KMS_MAX_HEADS || !dev->core_pb.cpu_va)
-		return 0;
-
-	hs = &dev->heads[head];
 
 	if (!commit->enable) {
 		u32 prev_dpy = hs->hw_dpy_id;

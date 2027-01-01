@@ -1134,7 +1134,7 @@ MOCK_HEADERS: dict[str, str] = {
             int semsurf_advance_calls;
 
             /* Head commit recording */
-            int commit_head_calls, helper_commit_calls;
+            int commit_head_calls, helper_commit_calls, tearing_rc;
             unsigned int hdmi_holds, hdmi_releases;
             u32 last_commit_head;
             u32 last_commit_dpy_id;
@@ -2856,7 +2856,7 @@ MOCK_SUPPORT_C = textwrap.dedent(
         M.last_commit_cursor_mem = c->cursor_mem;
         M.last_commit_cursor_x = c->cursor_x;
         M.last_commit_cursor_y = c->cursor_y;
-        return 0;
+        return c->tearing ? M.tearing_rc : 0;
     }
     static int kms_move_cursor(struct nv_rs_kms_device *dev, u32 head, s32 x, s32 y) {
         (void)dev; (void)head; (void)x; (void)y;
@@ -3805,11 +3805,72 @@ TEST_HARNESS_C = textwrap.dedent(
         assert(M.last_commit_primary_mem != M.last_commit_cursor_mem);
         assert(M.last_commit_cursor_x == 120 && M.last_commit_cursor_y == 240);
 
-        crtc->helper_private->atomic_disable(crtc, st);
-        assert(M.commit_head_calls == 2);
-        assert(fb->refs == 2 && cur_fb->refs == 2);
-        assert(M.hdmi_releases == (hdmi ? 1u : 0u));
-        dev->mode_config.helper_private->atomic_commit_tail(st);
+        if (!hdmi) {
+            /* A synchronous flip can pass check before an earlier immediate flip
+             * times out. A vblank on this head says nothing about Window GET. */
+            dev->mode_config.helper_private->atomic_commit_tail(st);
+            struct uapi_alloc_nvkms ap_late = { .memory_size = 64 * 1024 };
+            assert(find_ioctl(drv, 0x0b)(dev, &ap_late, &fp) == 0);
+            cmd.handles[0] = ap_late.handle;
+            struct drm_framebuffer *late = dev->mode_config.funcs->fb_create(dev, &fp, &fmt, &cmd);
+            assert(!IS_ERR(late));
+            struct drm_plane_state late_ps = ps;
+            late_ps.fb = late;
+            struct drm_atomic_state *tear = mock_atomic_state(crtc, st);
+            tear->new_plane_states[0] = &late_ps;
+            tear->new_crtc_states[0]->mode_changed = false;
+            tear->new_crtc_states[0]->async_flip = true;
+            assert(!crtc->helper_private->atomic_check(crtc, tear));
+            crtc->state = tear->new_crtc_states[0];
+            primary->state = &late_ps;
+            struct drm_atomic_state *retry = mock_atomic_state(crtc, st);
+            retry->new_crtc_states[0]->async_flip = false;
+            assert(!crtc->helper_private->atomic_check(crtc, retry));
+
+            M.tearing_rc = -ETIMEDOUT;
+            crtc->helper_private->atomic_flush(crtc, tear);
+            dev->mode_config.helper_private->atomic_commit_tail(tear);
+            assert(fb->refs == 2 && late->refs == 2 && cur_fb->refs == 3);
+            M.tearing_rc = 0;
+            crtc->state = retry->new_crtc_states[0];
+            primary->state = &ps;
+            crtc->helper_private->atomic_flush(crtc, retry);
+            int vblanks = M.vblank_handle_calls;
+            M.captured_cbs->vblank(0x404u, 0);
+            assert(M.vblank_handle_calls == vblanks + 1);
+            dev->mode_config.helper_private->atomic_commit_tail(retry);
+            assert(fb->refs == 2 && late->refs == 2 && cur_fb->refs == 3);
+            assert(M.commit_head_calls == 2);
+
+            /* Only an explicit modeset may expand an identical-mode retry. */
+            struct drm_atomic_state *recover = mock_atomic_state(crtc, st);
+            assert(crtc->helper_private->atomic_check(crtc, recover) == -EBUSY);
+            recover->allow_modeset = true;
+            recover->num_conns = 0;
+            assert(!dev->mode_config.funcs->atomic_check(dev, recover));
+            assert(!recover->new_crtc_states[0]->mode_changed);
+            assert(crtc->helper_private->atomic_check(crtc, recover) == -EBUSY);
+            recover->num_conns = 1;
+            assert(!dev->mode_config.funcs->atomic_check(dev, recover));
+            assert(recover->new_crtc_states[0]->mode_changed);
+            assert(!crtc->helper_private->atomic_check(crtc, recover));
+            crtc->helper_private->atomic_disable(crtc, recover);
+            assert(fb->refs == 2 && late->refs == 2 && cur_fb->refs == 3);
+            dev->mode_config.helper_private->atomic_commit_tail(recover);
+            assert(fb->refs == 1 && late->refs == 1 && cur_fb->refs == 1);
+            crtc->state = cs;
+            mock_free_atomic_state(recover);
+            mock_free_atomic_state(retry);
+            mock_free_atomic_state(tear);
+            drm_framebuffer_put(late);
+            close_handle(&fp, ap_late.handle);
+        } else {
+            crtc->helper_private->atomic_disable(crtc, st);
+            assert(M.commit_head_calls == 2);
+            assert(fb->refs == 2 && cur_fb->refs == 2);
+            assert(M.hdmi_releases == 1);
+            dev->mode_config.helper_private->atomic_commit_tail(st);
+        }
         assert(M.hdmi_releases == M.hdmi_holds);
         assert(fb->refs == 1 && cur_fb->refs == 1);
         assert(M.last_commit_head == 0 && M.last_commit_enable == 0);
