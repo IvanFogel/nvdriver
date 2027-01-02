@@ -12350,6 +12350,25 @@ static int kms_wake(struct nv_rs_kms_device *dev, u32 *awake)
 	return dev ? nv_rs_idle_enter_gpu(dev->gpu_id, awake) : 0;
 }
 
+static int kms_awake_hold_hdmi(struct nv_rs_kms_device *dev, u32 mask, bool hold,
+		u32 retry_mask, u32 checked, const u64 *route)
+{
+	u32 awake;
+	int result;
+
+	/* Release must drop the pins even if the GPU fails to wake. */
+	if (!hold)
+		awake = nv_rs_idle_get(dev->gpu_id);
+	else if (kms_wake(dev, &awake)) {
+		nv_rs_idle_put_all(awake);
+		return -EIO;
+	}
+
+	result = kms_hold_hdmi(dev, mask, hold, retry_mask, checked, route);
+	nv_rs_idle_put_all(awake);
+	return result;
+}
+
 static bool kms_awake_set_hdmi_edid(struct nv_rs_kms_device *dev, u32 dpy_id,
 		const u8 *buf, u32 len, u64 generation)
 {
@@ -12637,7 +12656,7 @@ int nv_rs_kms_get_ops_v2(struct nv_rs_kms_ops *out_ops, u32 abi_version,
 	out_ops->set_drm_master          = kms_set_drm_master;
 	out_ops->query_bound_gpu         = kms_query_bound_gpu;
 	out_ops->hdmi_route              = kms_hdmi_route;
-	out_ops->hold_hdmi               = kms_hold_hdmi;
+	out_ops->hold_hdmi               = kms_awake_hold_hdmi;
 	return 0;
 }
 EXPORT_SYMBOL(nv_rs_kms_get_ops_v2);

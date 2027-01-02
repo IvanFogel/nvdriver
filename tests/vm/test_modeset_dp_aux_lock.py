@@ -79,6 +79,7 @@ struct nv_rs_kms_device {
     struct { u32 connected; } hdmi;
     struct mutex conn_probe_lock, dp_aux_lock[32];
     struct nv_rs_kms_dp_sink dp_sink[32];
+    struct { u8 valid; } dp_caps_log[32];
     u32 dp_sink_gen[32];
 };
 struct nv0073_specific_get_edid_v2_params { u32 display_id, buffer_size; u8 edid_buffer[2048]; };

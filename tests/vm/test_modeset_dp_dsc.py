@@ -4315,6 +4315,22 @@ static int hold_with_hpd(struct nv_rs_hdmi_sinks *s, u32 mask, bool hold, bool p
 #define nv_rs_nvkms_hdmi_hold hold_with_hpd
 {extract_function(source, "static int kms_hold_hdmi(")}
 #undef nv_rs_nvkms_hdmi_hold
+static bool idle_ref, wake_failed;
+static u32 nv_rs_idle_get(u32 gpu) {{
+    assert(!idle_ref && gpu == active_dev->gpu_id);
+    idle_ref = true;
+    return 1;
+}}
+static int nv_rs_idle_enter_gpu(u32 gpu, u32 *awake) {{
+    *awake = nv_rs_idle_get(gpu);
+    return wake_failed ? -EIO : 0;
+}}
+static void nv_rs_idle_put_all(u32 awake) {{
+    assert(awake == 1 && idle_ref);
+    idle_ref = false;
+}}
+{extract_function(source, "static int kms_wake(")}
+{extract_function(source, "static int kms_awake_hold_hdmi(")}
 {extract_function(source, "static void kms_update_hdmi_sinks_locked(")}
 {query_fn}
 
@@ -4385,8 +4401,10 @@ static struct nv_rs_kms_device *nv_rs_kms_enter(struct nv_rs_drm_device *nv, int
 static void nv_rs_kms_exit(int idx) {{ assert(idx == 1 && readers == 1); readers--; }}
 static int guarded_hold(struct nv_rs_kms_device *kms, u32 mask, bool hold, u32 retry,
                         u32 checked, const u64 *route) {{
-    assert(readers == 1 && kms);
-    return kms_hold_hdmi(kms, mask, hold, retry, checked, route);
+    assert(readers == 1 && kms && !idle_ref);
+    int rc = kms_awake_hold_hdmi(kms, mask, hold, retry, checked, route);
+    assert(!idle_ref);
+    return rc;
 }}
 static int nv_rs_crtc_atomic_check_kms(struct drm_crtc *crtc, nv_rs_drm_atomic_state_t *state,
                                        struct nv_rs_kms_device *kms) {{
@@ -4543,6 +4561,10 @@ int main(void) {{
     }}
     struct nv_rs_drm_commit state = {{.base = checked}};
     nv_kms.hold_hdmi = guarded_hold;
+    wake_failed = true;
+    assert(nv_rs_drm_commit_checked(&drm, &state.base, true) == -EIO);
+    assert(!queue_calls && !dev.hdmi.pins[13] && !readers);
+    wake_failed = false;
     /* Reprobe between the CRTC check and commit. Switching to DP must
      * not bypass both the HDMI hold and the held recheck. */
     nv.connectors[1].info.type = NV_RS_KMS_CONN_DP;
@@ -4601,7 +4623,9 @@ int main(void) {{
     nv.connectors[1].info.type = NV_RS_KMS_CONN_HDMI;
     nv_rs_drm_release_hdmi(&drm, &third.base);
     assert(sink_calls == 11 && dev.hdmi.pins[13] == 1);
+    wake_failed = true;
     nv_rs_drm_release_hdmi(&drm, &second.base);
+    wake_failed = false;
     assert(sink_calls == 12 && !dev.hdmi.pins[13] && !sink_caps);
     assert(!dev.hdmi_link[13].max_tmds_mhz);
     /* The latest completed probe retired that HDMI display. A submitter
